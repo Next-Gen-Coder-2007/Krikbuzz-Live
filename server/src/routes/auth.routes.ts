@@ -1,0 +1,109 @@
+import { Router } from "express";
+import bcrypt from "bcryptjs";
+import { z } from "zod";
+import { User, type UserDocument } from "../models/user.model.js";
+import { requireAuth, signAccessToken } from "../middleware/auth.middleware.js";
+
+const router = Router();
+
+const signupSchema = z.object({
+  name: z.string().trim().min(2, "Name must be at least 2 characters.").max(80),
+  email: z.string().trim().toLowerCase().email("Invalid email address."),
+  password: z.string().min(6, "Password must be at least 6 characters.").max(128),
+});
+
+const loginSchema = z.object({
+  email: z.string().trim().toLowerCase().email("Invalid email address."),
+  password: z.string().min(1, "Password is required.").max(128),
+});
+
+function formatUser(user: UserDocument) {
+  return {
+    id: user._id.toString(),
+    name: user.name,
+    email: user.email,
+    role: user.role,
+    createdAt: user.createdAt,
+  };
+}
+
+router.post("/signup", async (req, res) => {
+  const parsed = signupSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({
+      error: parsed.error.issues[0]?.message ?? "Invalid signup data.",
+    });
+    return;
+  }
+
+  const { name, email, password } = parsed.data;
+
+  try {
+    const existing = await User.exists({ email });
+    if (existing) {
+      res.status(409).json({ error: "Email is already registered." });
+      return;
+    }
+
+    const hashedPassword = await bcrypt.hash(password, 12);
+    const user = await User.create({
+      name,
+      email,
+      password: hashedPassword,
+    });
+
+    const token = signAccessToken(user._id.toString(), user.role);
+    res.status(201).json({
+      token,
+      user: formatUser(user),
+    });
+  } catch (err) {
+    if (typeof err === "object" && err !== null && "code" in err && err.code === 11000) {
+      res.status(409).json({ error: "Email is already registered." });
+      return;
+    }
+    console.error("Signup error:", err);
+    res.status(500).json({ error: "Failed to create account." });
+  }
+});
+
+router.post("/login", async (req, res) => {
+  const parsed = loginSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({
+      error: parsed.error.issues[0]?.message ?? "Invalid login data.",
+    });
+    return;
+  }
+
+  const { email, password } = parsed.data;
+
+  try {
+    const user = await User.findOne({ email }).select("+password");
+    if (!user) {
+      res.status(401).json({ error: "Invalid email or password." });
+      return;
+    }
+
+    const isMatch = await bcrypt.compare(password, user.password);
+    if (!isMatch) {
+      res.status(401).json({ error: "Invalid email or password." });
+      return;
+    }
+
+    const token = signAccessToken(user._id.toString(), user.role);
+    res.status(200).json({
+      token,
+      user: formatUser(user),
+    });
+  } catch (err) {
+    console.error("Login error:", err);
+    res.status(500).json({ error: "Failed to sign in." });
+  }
+});
+
+router.post("/logout", requireAuth, (_req, res) => {
+  res.status(200).json({ message: "Logged out successfully." });
+});
+
+export default router;

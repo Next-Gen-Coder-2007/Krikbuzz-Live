@@ -4,6 +4,7 @@ import mongoose from "mongoose";
 import helmet from "helmet";
 import cors from "cors";
 import healthRoutes from "./routes/health.routes.js";
+import authRoutes from "./routes/auth.routes.js";
 
 dotenv.config();
 
@@ -25,6 +26,7 @@ app.get("/", (_req, res) => {
 });
 
 app.use("/api/health", healthRoutes);
+app.use("/api/auth", authRoutes);
 
 mongoose.connect(MONGODB_URI!)
   .then(() => {
