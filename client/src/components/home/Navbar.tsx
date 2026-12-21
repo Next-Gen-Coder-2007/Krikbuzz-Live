@@ -60,12 +60,12 @@ export default function Navbar() {
           >
             Login
           </Link>
-          <button
-            type="button"
-            className="h-9 px-4 rounded-md bg-[#111827] text-white text-sm font-semibold hover:bg-[#3B82F6] transition-colors cursor-pointer"
+          <Link
+            to="/register"
+            className="h-9 px-4 rounded-md bg-[#111827] text-white text-sm font-semibold hover:bg-[#3B82F6] transition-colors inline-flex items-center justify-center"
           >
             Register
-          </button>
+          </Link>
         </div>
 
         {/* Mobile Trigger */}
@@ -110,13 +110,13 @@ export default function Navbar() {
                 >
                   Login
                 </Link>
-                <button
-                  type="button"
+                <Link
+                  to="/register"
                   onClick={() => setOpen(false)}
-                  className="min-h-11 rounded-md bg-[#3B82F6] text-sm font-semibold text-white hover:bg-[#2563EB] cursor-pointer"
+                  className="min-h-11 rounded-md bg-[#3B82F6] text-sm font-semibold text-white hover:bg-[#2563EB] inline-flex items-center justify-center"
                 >
                   Register
-                </button>
+                </Link>
               </div>
             </div>
           </motion.nav>

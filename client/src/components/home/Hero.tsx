@@ -41,13 +41,13 @@ export default function Hero() {
 
             {/* CTAs (UI Only) */}
             <div className="mt-8 flex flex-col sm:flex-row gap-3 sm:items-center">
-              <button
-                type="button"
-                className="min-h-12 px-7 rounded-md bg-[#3B82F6] text-white text-sm sm:text-base font-semibold inline-flex items-center justify-center gap-2 hover:bg-[#2563EB] hover:scale-[1.015] active:scale-[0.985] transition-all cursor-pointer"
+              <Link
+                to="/register"
+                className="min-h-12 px-7 rounded-md bg-[#3B82F6] text-white text-sm sm:text-base font-semibold inline-flex items-center justify-center gap-2 hover:bg-[#2563EB] hover:scale-[1.015] active:scale-[0.985] transition-all"
               >
                 Register Free
                 <ArrowRight className="h-4 w-4" strokeWidth={2.5} />
-              </button>
+              </Link>
               <Link
                 to="/login"
                 className="min-h-12 px-7 rounded-md bg-white text-[#111827] border-2 border-[#111827] text-sm sm:text-base font-semibold inline-flex items-center justify-center hover:bg-[#111827] hover:text-white transition-all"

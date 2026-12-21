@@ -253,10 +253,10 @@ export default function Login() {
             <p className="mt-5 text-center text-xs font-medium text-[#4B5563]">
               Don&apos;t have an account?{" "}
               <Link
-                to="/"
+                to="/register"
                 className="font-bold text-[#111827] underline underline-offset-4 hover:text-[#3B82F6]"
               >
-                Back to Krikbuzz Live
+                Register
               </Link>
             </p>
           </div>
