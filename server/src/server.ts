@@ -3,6 +3,7 @@ import dotenv from "dotenv";
 import mongoose from "mongoose";
 import helmet from "helmet";
 import cors from "cors";
+import healthRoutes from "./routes/health.routes.js";
 
 dotenv.config();
 
@@ -19,9 +20,11 @@ app.use(
 );
 app.use(express.json());
 
-app.get("/", (req, res) => {
+app.get("/", (_req, res) => {
   res.send("Krikbuzz Live Backend is running!");
 });
+
+app.use("/api/health", healthRoutes);
 
 mongoose.connect(MONGODB_URI!)
   .then(() => {
