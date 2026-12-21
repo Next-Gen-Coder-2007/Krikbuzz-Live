@@ -1,5 +1,8 @@
-import type { RequestHandler } from "express";
+import type { CookieOptions, RequestHandler, Response } from "express";
 import jwt, { type JwtPayload } from "jsonwebtoken";
+
+export const AUTH_COOKIE_NAME = "token";
+const COOKIE_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 
 export interface AuthPayload extends JwtPayload {
   sub: string;
@@ -14,6 +17,26 @@ function getJwtSecret(): string {
   return secret;
 }
 
+function getCookieOptions(): CookieOptions {
+  return {
+    httpOnly: true,
+    secure: process.env.NODE_ENV === "production",
+    sameSite: "lax",
+    path: "/",
+  };
+}
+
+export function setAuthCookie(res: Response, token: string): void {
+  res.cookie(AUTH_COOKIE_NAME, token, {
+    ...getCookieOptions(),
+    maxAge: COOKIE_MAX_AGE_MS,
+  });
+}
+
+export function clearAuthCookie(res: Response): void {
+  res.clearCookie(AUTH_COOKIE_NAME, getCookieOptions());
+}
+
 export function signAccessToken(userId: string, role: "fan" | "admin"): string {
   const expiresIn = (process.env.JWT_EXPIRES_IN || "7d") as NonNullable<
     jwt.SignOptions["expiresIn"]
@@ -22,15 +45,14 @@ export function signAccessToken(userId: string, role: "fan" | "admin"): string {
 }
 
 export const requireAuth: RequestHandler = (req, res, next) => {
+  const cookieToken = req.cookies?.[AUTH_COOKIE_NAME] as string | undefined;
   const authHeader = req.headers.authorization;
-  if (!authHeader || !authHeader.startsWith("Bearer ")) {
-    res.status(401).json({ error: "Authorization bearer token required." });
-    return;
-  }
+  const bearerToken =
+    authHeader && authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : undefined;
 
-  const token = authHeader.slice(7).trim();
+  const token = cookieToken || bearerToken;
   if (!token) {
-    res.status(401).json({ error: "Authorization bearer token required." });
+    res.status(401).json({ error: "Authentication required." });
     return;
   }
 
