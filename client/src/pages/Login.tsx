@@ -1,7 +1,8 @@
 import { useState, type FormEvent } from "react";
 import { Link } from "react-router-dom";
 import { motion } from "framer-motion";
-import { Eye, EyeOff, ArrowLeft, Info } from "lucide-react";
+import { Eye, EyeOff, ArrowLeft } from "lucide-react";
+import { useMessage } from "../context/MessageContext.tsx";
 
 function GoogleIcon() {
   return (
@@ -30,27 +31,23 @@ export default function Login() {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
+  const { showError, showInfo } = useMessage();
 
   const handleSubmit = (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
-    setNotice(null);
     if (!email.trim() || !email.includes("@")) {
-      setError("Please enter a valid email address.");
+      showError("Please enter a valid email address.");
       return;
     }
     if (password.length < 6) {
-      setError("Password must be at least 6 characters.");
+      showError("Password must be at least 6 characters.");
       return;
     }
-    setError(null);
-    setNotice("UI preview ready — backend authentication will connect to this form next.");
+    showInfo("UI preview ready — backend authentication will connect to this form next.");
   };
 
   const handleGoogleClick = () => {
-    setError(null);
-    setNotice("Not implemented yet.");
+    showInfo("Not implemented yet.");
   };
 
   return (
@@ -151,23 +148,6 @@ export default function Login() {
                 Sign in to Krikbuzz Live to join match rooms &amp; predictions.
               </p>
             </div>
-            {error && (
-              <div
-                role="alert"
-                className="mb-3 rounded-md bg-[#FEF2F2] border-l-4 border-[#EF4444] px-4 py-2.5 text-sm font-medium text-[#7F1D1D]"
-              >
-                {error}
-              </div>
-            )}
-            {notice && (
-              <div
-                role="status"
-                className="mb-3 rounded-md bg-[#EFF6FF] border-l-4 border-[#3B82F6] px-4 py-2.5 text-xs font-medium text-[#1E3A8A] flex items-start gap-2"
-              >
-                <Info className="h-4 w-4 shrink-0 mt-0.5" strokeWidth={2} />
-                <span>{notice}</span>
-              </div>
-            )}
             <button
               type="button"
               onClick={handleGoogleClick}
@@ -212,7 +192,7 @@ export default function Login() {
                   <button
                     type="button"
                     onClick={() =>
-                      setNotice("Password reset flow will connect to the backend API.")
+                      showInfo("Password reset flow will connect to the backend API.")
                     }
                     className="text-xs font-semibold text-[#3B82F6] hover:text-[#1D4ED8] cursor-pointer"
                   >
