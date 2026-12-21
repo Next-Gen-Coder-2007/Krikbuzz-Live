@@ -27,7 +27,7 @@ function GoogleIcon() {
 }
 
 export default function Register() {
-  const [username, setUsername] = useState("");
+  const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
@@ -38,8 +38,8 @@ export default function Register() {
   const handleSubmit = (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     setNotice(null);
-    if (username.trim().length < 3) {
-      setError("Username must be at least 3 characters.");
+    if (name.trim().length < 2) {
+      setError("Please enter your name.");
       return;
     }
     if (!email.trim() || !email.includes("@")) {
@@ -154,18 +154,18 @@ export default function Register() {
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label
-                    htmlFor="register-username"
+                    htmlFor="register-name"
                     className="block text-sm font-semibold text-[#111827] mb-1"
                   >
-                    Username
+                    Name
                   </label>
                   <input
-                    id="register-username"
+                    id="register-name"
                     type="text"
-                    autoComplete="username"
-                    value={username}
-                    onChange={(e) => setUsername(e.target.value)}
-                    placeholder="virat18"
+                    autoComplete="name"
+                    value={name}
+                    onChange={(e) => setName(e.target.value)}
+                    placeholder="Virat Kohli"
                     className="min-h-11 w-full rounded-xl bg-[#F3F4F6] border border-transparent px-4 py-2.5 text-sm text-[#111827] placeholder:text-[#6B7280] outline-none transition-colors focus:bg-white focus:border-[#3B82F6]"
                   />
                 </div>

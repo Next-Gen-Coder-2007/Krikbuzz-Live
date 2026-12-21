@@ -27,7 +27,7 @@ function GoogleIcon() {
 }
 
 export default function Login() {
-  const [identifier, setIdentifier] = useState("");
+  const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -36,8 +36,8 @@ export default function Login() {
   const handleSubmit = (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     setNotice(null);
-    if (!identifier.trim()) {
-      setError("Please enter your username or email.");
+    if (!email.trim() || !email.includes("@")) {
+      setError("Please enter a valid email address.");
       return;
     }
     if (password.length < 6) {
@@ -186,18 +186,18 @@ export default function Login() {
             <form onSubmit={handleSubmit} className="space-y-3.5" noValidate>
               <div>
                 <label
-                  htmlFor="login-identifier"
+                  htmlFor="login-email"
                   className="block text-sm font-semibold text-[#111827] mb-1"
                 >
-                  Username or Email
+                  Email
                 </label>
                 <input
-                  id="login-identifier"
-                  type="text"
-                  autoComplete="username"
-                  value={identifier}
-                  onChange={(e) => setIdentifier(e.target.value)}
-                  placeholder="virat18 or you@example.com"
+                  id="login-email"
+                  type="email"
+                  autoComplete="email"
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  placeholder="you@example.com"
                   className="min-h-11 w-full rounded-xl bg-[#F3F4F6] border border-transparent px-4 py-2.5 text-sm text-[#111827] placeholder:text-[#6B7280] outline-none transition-colors focus:bg-white focus:border-[#3B82F6]"
                 />
               </div>
