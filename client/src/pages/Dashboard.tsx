@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { LogOut } from "lucide-react";
 import { api, getApiErrorMessage } from "../api/client.ts";
@@ -15,8 +15,9 @@ export default function Dashboard() {
   const [user, setUser] = useState<AuthUser | null>(null);
   const [loading, setLoading] = useState(true);
   const [loggingOut, setLoggingOut] = useState(false);
+  const warnedRef = useRef(false);
   const navigate = useNavigate();
-  const { showError, showSuccess } = useMessage();
+  const { showError, showSuccess, showWarning } = useMessage();
 
   useEffect(() => {
     let active = true;
@@ -26,7 +27,13 @@ export default function Dashboard() {
         if (active) setUser(data.user);
       })
       .catch(() => {
-        if (active) navigate("/login", { replace: true });
+        if (active) {
+          if (!warnedRef.current) {
+            warnedRef.current = true;
+            showWarning("Please login first.");
+          }
+          navigate("/login", { replace: true });
+        }
       })
       .finally(() => {
         if (active) setLoading(false);
@@ -34,7 +41,7 @@ export default function Dashboard() {
     return () => {
       active = false;
     };
-  }, [navigate]);
+  }, [navigate, showWarning]);
 
   const handleLogout = async () => {
     setLoggingOut(true);
