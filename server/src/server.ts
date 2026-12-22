@@ -12,6 +12,7 @@ import teamRoutes from "./routes/team.routes.js";
 import playerRoutes from "./routes/player.routes.js";
 import uploadRoutes from "./routes/upload.routes.js";
 import userRoutes from "./routes/user.routes.js";
+import matchRoutes from "./routes/match.routes.js";
 
 dotenv.config();
 
@@ -48,6 +49,7 @@ app.use("/api/teams", teamRoutes);
 app.use("/api/players", playerRoutes);
 app.use("/api/uploads", uploadRoutes);
 app.use("/api/users", userRoutes);
+app.use("/api/matches", matchRoutes);
 
 mongoose.connect(MONGODB_URI!)
   .then(() => {
