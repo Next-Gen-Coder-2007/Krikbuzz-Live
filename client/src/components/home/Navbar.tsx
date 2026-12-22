@@ -12,75 +12,104 @@ const NAV_LINKS = [
 
 export default function Navbar() {
   const [open, setOpen] = useState(false);
+  const [scrolled, setScrolled] = useState(false);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") setOpen(false);
     };
+    const onScroll = () => {
+      setScrolled(window.scrollY > 40);
+    };
+    onScroll();
     window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    window.addEventListener("scroll", onScroll, { passive: true });
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("scroll", onScroll);
+    };
   }, []);
 
   return (
-    <header className="sticky top-0 z-50 w-full bg-white border-b border-[#E5E7EB]">
+    <header
+      className={[
+        "fixed top-0 inset-x-0 z-50 w-full transition-all duration-300",
+        scrolled
+          ? "bg-white/90 backdrop-blur-lg border-b border-[#E5E7EB] shadow-sm"
+          : "bg-white/10 backdrop-blur-md border-b border-white/15",
+      ].join(" ")}
+    >
       <div className="mx-auto flex h-16 max-w-7xl items-center justify-between px-4 sm:px-6 lg:px-10">
-        {/* Brand */}
         <a
           href="#home"
-          className="inline-flex items-center gap-2.5 text-[#111827] focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-[#3B82F6]/40 rounded-md"
+          className={[
+            "inline-flex items-center gap-2.5 rounded-md focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-[#3B82F6]/40",
+            scrolled ? "text-[#111827]" : "text-white",
+          ].join(" ")}
         >
           <img
             src="/logo.png"
             alt="Krikbuzz Live logo"
-            className="h-10 w-10 rounded-md object-contain"
+            className="h-11 w-11 rounded-md object-contain"
           />
           <span className="text-lg font-extrabold tracking-tight">
             Krikbuzz<span className="text-[#3B82F6]">.</span>Live
           </span>
         </a>
 
-        {/* Desktop Nav */}
         <nav className="hidden md:flex items-center gap-1" aria-label="Main navigation">
           {NAV_LINKS.map((link) => (
             <a
               key={link.label}
               href={link.href}
-              className="px-3 py-1.5 rounded-md text-sm font-semibold text-[#374151] hover:text-[#111827] hover:bg-[#F3F4F6] transition-colors"
+              className={[
+                "px-3 py-1.5 rounded-md text-sm font-semibold transition-colors",
+                scrolled
+                  ? "text-[#374151] hover:text-[#111827] hover:bg-[#F3F4F6]"
+                  : "text-white/90 hover:text-white hover:bg-white/15",
+              ].join(" ")}
             >
               {link.label}
             </a>
           ))}
         </nav>
 
-        {/* Auth Actions (UI Only) */}
         <div className="hidden md:flex items-center gap-2">
           <Link
             to="/login"
-            className="h-9 px-4 rounded-md text-sm font-semibold text-[#111827] border border-[#E5E7EB] hover:border-[#111827] transition-colors inline-flex items-center justify-center"
+            className={[
+              "h-9 px-4 rounded-md text-sm font-semibold transition-colors inline-flex items-center justify-center border",
+              scrolled
+                ? "text-[#111827] border-[#E5E7EB] hover:border-[#111827]"
+                : "text-white border-white/30 bg-white/10 hover:bg-white/20",
+            ].join(" ")}
           >
             Login
           </Link>
           <Link
             to="/register"
-            className="h-9 px-4 rounded-md bg-[#111827] text-white text-sm font-semibold hover:bg-[#3B82F6] transition-colors inline-flex items-center justify-center"
+            className="h-9 px-4 rounded-md bg-[#3B82F6] text-white text-sm font-semibold hover:bg-[#2563EB] transition-colors inline-flex items-center justify-center"
           >
             Register
           </Link>
         </div>
 
-        {/* Mobile Trigger */}
         <button
           type="button"
           onClick={() => setOpen((v) => !v)}
           aria-expanded={open}
           aria-label={open ? "Close menu" : "Open menu"}
-          className="inline-flex md:hidden h-10 w-10 items-center justify-center rounded-md border border-[#E5E7EB] text-[#111827] hover:bg-[#F3F4F6] cursor-pointer"
+          className={[
+            "inline-flex md:hidden h-10 w-10 items-center justify-center rounded-md border cursor-pointer transition-colors",
+            scrolled
+              ? "border-[#E5E7EB] text-[#111827] hover:bg-[#F3F4F6]"
+              : "border-white/30 text-white bg-white/10 hover:bg-white/20",
+          ].join(" ")}
         >
           {open ? <X className="h-5 w-5" strokeWidth={2} /> : <Menu className="h-5 w-5" strokeWidth={2} />}
         </button>
       </div>
 
-      {/* Mobile Drawer */}
       <AnimatePresence>
         {open && (
           <motion.nav
@@ -88,7 +117,7 @@ export default function Navbar() {
             animate={{ height: "auto", opacity: 1 }}
             exit={{ height: 0, opacity: 0 }}
             transition={{ duration: 0.18 }}
-            className="overflow-hidden md:hidden bg-[#111827] text-white border-t border-[#1F2937]"
+            className="overflow-hidden md:hidden bg-[#0F172A]/95 backdrop-blur-lg text-white border-t border-white/10"
             aria-label="Mobile navigation"
           >
             <div className="px-4 py-4 flex flex-col gap-1">
@@ -97,16 +126,16 @@ export default function Navbar() {
                   key={link.label}
                   href={link.href}
                   onClick={() => setOpen(false)}
-                  className="min-h-11 px-3 rounded-md flex items-center text-sm font-semibold text-[#E5E7EB] hover:bg-[#1F2937] hover:text-white"
+                  className="min-h-11 px-3 rounded-md flex items-center text-sm font-semibold text-[#E5E7EB] hover:bg-white/10 hover:text-white"
                 >
                   {link.label}
                 </a>
               ))}
-              <div className="mt-3 pt-3 border-t border-[#1F2937] grid grid-cols-2 gap-2.5">
+              <div className="mt-3 pt-3 border-t border-white/10 grid grid-cols-2 gap-2.5">
                 <Link
                   to="/login"
                   onClick={() => setOpen(false)}
-                  className="min-h-11 rounded-md border border-[#374151] text-sm font-semibold text-white hover:bg-[#1F2937] inline-flex items-center justify-center"
+                  className="min-h-11 rounded-md border border-white/25 text-sm font-semibold text-white hover:bg-white/10 inline-flex items-center justify-center"
                 >
                   Login
                 </Link>
