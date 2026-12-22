@@ -13,23 +13,40 @@ import {
   registerDemoMatchResolver,
   setMatchCycleId,
 } from "../websocket/matchSocket.js";
-import type { DeliveryInput } from "./scoring.engine.js";
+import { getMaxOversPerBowler, type DeliveryInput } from "./scoring.engine.js";
 import {
+  completeInnings,
   recordDelivery,
   setNextBatter,
   setNextBowler,
   startInnings,
 } from "./scoring.service.js";
+import {
+  deleteCommentaryForMatch,
+  scheduleBallCommentary,
+} from "./commentary.service.js";
 
 export const DEMO_MATCH_TITLE = "Krikbuzz Live Demo Match";
 const DEFAULT_INTERVAL_MS = 2000;
-const MIN_INTERVAL_MS = 500;
-const MAX_INTERVAL_MS = 3000;
+const MIN_INTERVAL_MS = 2000;
+const MAX_INTERVAL_MS = 10000;
+
+const DEMO_VENUES = [
+  "Melbourne Cricket Ground, Australia",
+  "Wankhede Stadium, Mumbai",
+  "Lord's Cricket Ground, London",
+  "Eden Gardens, Kolkata",
+  "Newlands, Cape Town",
+  "Gaddafi Stadium, Lahore",
+  "Sydney Cricket Ground, Australia",
+  "M. Chinnaswamy Stadium, Bengaluru",
+];
 
 interface SimulatorState {
   running: boolean;
   intervalMs: number;
   matchId: string | null;
+  isCustomMatch: boolean;
   cycleId: string;
   startedAt: string | null;
   lastResetAt: string | null;
@@ -44,6 +61,7 @@ const state: SimulatorState = {
   running: false,
   intervalMs: DEFAULT_INTERVAL_MS,
   matchId: null,
+  isCustomMatch: false,
   cycleId: randomUUID(),
   startedAt: null,
   lastResetAt: null,
@@ -56,46 +74,17 @@ const state: SimulatorState = {
 
 registerDemoMatchResolver(() => ensureDemoMatch());
 
-const COMMENTARY: Record<string, string[]> = {
-  dot: [
-    "Good length delivery, defended solidly.",
-    "Played straight to mid-on, no run.",
-    "Beaten outside off stump! Great ball.",
-  ],
-  one: [
-    "Tucked gently into the leg side for a single.",
-    "Driven down to long-on, easy one.",
-    "Quick single stolen to cover.",
-  ],
-  two: [
-    "Placed nicely in the gap for a couple.",
-    "Pushed into the deep, good running for two.",
-  ],
-  three: ["Timed well through the covers, they sprint back for three!"],
-  four: [
-    "FOUR! Cracked through extra cover!",
-    "FOUR! Glorious straight drive past the bowler!",
-    "FOUR! Pulled fiercely to the square-leg boundary!",
-  ],
-  six: [
-    "SIX! Launched cleanly over long-on!",
-    "SIX! Massive hit into the stands!",
-    "SIX! Picked up effortlessly over deep mid-wicket!",
-  ],
-  wide: ["Wide ball! Drifting down the leg side.", "Called wide outside off."],
-  no_ball: ["No-ball! Bowler overstepped the popping crease."],
-  bye: ["Missed by the keeper too, they sneak a bye."],
-  leg_bye: ["Off the pads into space, leg-bye taken."],
-  wicket: [
-    "OUT! Timber! Shatters the stumps!",
-    "OUT! Edged and taken safely behind the wicket!",
-    "OUT! Straight into the hands of mid-off!",
-    "OUT! Trapped plumb in front — LBW!",
-  ],
-};
-
 function pick<T>(arr: T[]): T {
   return arr[Math.floor(Math.random() * arr.length)]!;
+}
+
+function shuffle<T>(arr: T[]): T[] {
+  const copy = [...arr];
+  for (let i = copy.length - 1; i > 0; i -= 1) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [copy[i], copy[j]] = [copy[j]!, copy[i]!];
+  }
+  return copy;
 }
 
 function clampInterval(ms?: number): number {
@@ -103,59 +92,66 @@ function clampInterval(ms?: number): number {
   return Math.min(MAX_INTERVAL_MS, Math.max(MIN_INTERVAL_MS, Math.round(ms)));
 }
 
-function generateRealisticDelivery(): DeliveryInput {
+/**
+ * Generates realistic T20 delivery outcomes weighted by match phase
+ * (powerplay, middle overs, death overs).
+ * Commentary text is intentionally omitted so Gemini AI generates it asynchronously.
+ */
+function generateRealisticDelivery(legalBalls: number): DeliveryInput {
+  const over = Math.floor(legalBalls / 6);
+  const isPowerplay = over < 6;
+  const isDeath = over >= 16;
   const roll = Math.random() * 100;
   const eventId = `demo-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
 
-  if (roll < 28) {
-    return { runsOffBat: 0, commentary: pick(COMMENTARY.dot!), clientEventId: eventId };
+  // Slightly more aggressive scoring and wickets in death overs; tighter in middle overs
+  const dotCutoff = isPowerplay ? 30 : isDeath ? 20 : 32;
+  const oneCutoff = dotCutoff + (isPowerplay ? 24 : isDeath ? 26 : 36);
+  const twoCutoff = oneCutoff + (isPowerplay ? 9 : isDeath ? 11 : 10);
+  const threeCutoff = twoCutoff + 1.5;
+  const fourCutoff = threeCutoff + (isPowerplay ? 16 : isDeath ? 14 : 9);
+  const sixCutoff = fourCutoff + (isPowerplay ? 6 : isDeath ? 12 : 4);
+  const wideCutoff = sixCutoff + 3;
+  const noBallCutoff = wideCutoff + 1.5;
+  const byeCutoff = noBallCutoff + 1.5;
+
+  if (roll < dotCutoff) {
+    return { runsOffBat: 0, clientEventId: eventId };
   }
-  if (roll < 58) {
-    return { runsOffBat: 1, commentary: pick(COMMENTARY.one!), clientEventId: eventId };
+  if (roll < oneCutoff) {
+    return { runsOffBat: 1, clientEventId: eventId };
   }
-  if (roll < 68) {
-    return { runsOffBat: 2, commentary: pick(COMMENTARY.two!), clientEventId: eventId };
+  if (roll < twoCutoff) {
+    return { runsOffBat: 2, clientEventId: eventId };
   }
-  if (roll < 70) {
-    return { runsOffBat: 3, commentary: pick(COMMENTARY.three!), clientEventId: eventId };
+  if (roll < threeCutoff) {
+    return { runsOffBat: 3, clientEventId: eventId };
   }
-  if (roll < 82) {
-    return { runsOffBat: 4, commentary: pick(COMMENTARY.four!), clientEventId: eventId };
+  if (roll < fourCutoff) {
+    return { runsOffBat: 4, clientEventId: eventId };
   }
-  if (roll < 88) {
-    return { runsOffBat: 6, commentary: pick(COMMENTARY.six!), clientEventId: eventId };
+  if (roll < sixCutoff) {
+    return { runsOffBat: 6, clientEventId: eventId };
   }
-  if (roll < 92) {
-    return {
-      extraType: "wide",
-      extraRuns: 0,
-      commentary: pick(COMMENTARY.wide!),
-      clientEventId: eventId,
-    };
+  if (roll < wideCutoff) {
+    return { extraType: "wide", extraRuns: 0, clientEventId: eventId };
   }
-  if (roll < 94) {
-    const runs = Math.random() < 0.3 ? 4 : Math.random() < 0.5 ? 1 : 0;
-    return {
-      extraType: "no_ball",
-      runsOffBat: runs,
-      commentary: pick(COMMENTARY.no_ball!),
-      clientEventId: eventId,
-    };
+  if (roll < noBallCutoff) {
+    const runs = Math.random() < 0.25 ? 4 : Math.random() < 0.5 ? 1 : 0;
+    return { extraType: "no_ball", runsOffBat: runs, clientEventId: eventId };
   }
-  if (roll < 96) {
+  if (roll < byeCutoff) {
     return {
       extraType: Math.random() < 0.5 ? "bye" : "leg_bye",
       extraRuns: 1,
-      commentary: pick(Math.random() < 0.5 ? COMMENTARY.bye! : COMMENTARY.leg_bye!),
       clientEventId: eventId,
     };
   }
 
-  const wicketKind = pick(["bowled", "caught", "lbw", "stumped"] as const);
+  const wicketKind = pick(["bowled", "caught", "lbw", "stumped", "run_out"] as const);
   return {
     runsOffBat: 0,
     wicket: { kind: wicketKind },
-    commentary: pick(COMMENTARY.wicket!),
     clientEventId: eventId,
   };
 }
@@ -171,12 +167,81 @@ async function resolveAdminUserId(preferredUserId?: string): Promise<string> {
   throw new Error("No user account exists in MongoDB to attribute demo deliveries.");
 }
 
-async function getTeamXI(teamId: mongoose.Types.ObjectId): Promise<mongoose.Types.ObjectId[]> {
+const BATTING_ORDER_WEIGHT: Record<string, number> = {
+  batter: 1,
+  wicket_keeper: 2,
+  all_rounder: 3,
+  bowler: 4,
+};
+
+const BOWLING_ORDER_WEIGHT: Record<string, number> = {
+  bowler: 1,
+  all_rounder: 2,
+  batter: 3,
+  wicket_keeper: 4,
+};
+
+async function getTeamPlayersOrderedForMatch(
+  teamId: mongoose.Types.ObjectId,
+): Promise<{
+  battingOrder: mongoose.Types.ObjectId[];
+  bowlingPool: mongoose.Types.ObjectId[];
+}> {
   const players = await Player.find({ team: teamId, status: "active" })
-    .select("_id")
-    .limit(11)
+    .select("_id role")
     .lean();
-  return players.map((p) => p._id);
+
+  // Select up to 11 balanced players ordered like a real XI
+  const selected = [...players]
+    .sort((a, b) => (BATTING_ORDER_WEIGHT[a.role] ?? 5) - (BATTING_ORDER_WEIGHT[b.role] ?? 5))
+    .slice(0, 11);
+
+  const battingOrder = selected.map((p) => p._id);
+  const bowlingPool = [...selected]
+    .sort((a, b) => (BOWLING_ORDER_WEIGHT[a.role] ?? 5) - (BOWLING_ORDER_WEIGHT[b.role] ?? 5))
+    .map((p) => p._id);
+
+  return { battingOrder, bowlingPool };
+}
+
+async function pickTwoRandomDemoTeams(): Promise<
+  [
+    { _id: mongoose.Types.ObjectId; name: string; shortName: string; xi: mongoose.Types.ObjectId[] },
+    { _id: mongoose.Types.ObjectId; name: string; shortName: string; xi: mongoose.Types.ObjectId[] },
+  ]
+> {
+  const activeTeams = await Team.find({ status: "active" })
+    .select("_id name shortName")
+    .lean();
+
+  const shuffled = shuffle(activeTeams);
+  const eligible: {
+    _id: mongoose.Types.ObjectId;
+    name: string;
+    shortName: string;
+    xi: mongoose.Types.ObjectId[];
+  }[] = [];
+
+  for (const team of shuffled) {
+    const { battingOrder } = await getTeamPlayersOrderedForMatch(team._id);
+    if (battingOrder.length >= 6) {
+      eligible.push({
+        _id: team._id,
+        name: team.name,
+        shortName: team.shortName,
+        xi: battingOrder,
+      });
+    }
+    if (eligible.length === 2) break;
+  }
+
+  if (eligible.length < 2) {
+    throw new Error(
+      "At least 2 active teams with 6+ active players each are required for a realistic demo match.",
+    );
+  }
+
+  return [eligible[0]!, eligible[1]!];
 }
 
 export async function ensureDemoMatch(adminUserId?: string): Promise<string> {
@@ -185,44 +250,39 @@ export async function ensureDemoMatch(adminUserId?: string): Promise<string> {
     if (exists) return state.matchId;
   }
 
-  const existing = await Match.findOne({ title: DEMO_MATCH_TITLE }).lean();
+  const existing = await Match.findOne({
+    title: { $in: [DEMO_MATCH_TITLE] },
+  })
+    .sort({ createdAt: -1 })
+    .lean();
   if (existing) {
     state.matchId = existing._id.toString();
     return state.matchId;
   }
 
-  const activeTeams = await Team.find({ status: "active" }).sort({ createdAt: 1 }).lean();
-  const eligibleTeams: { _id: mongoose.Types.ObjectId; xi: mongoose.Types.ObjectId[] }[] = [];
-
-  for (const team of activeTeams) {
-    const xi = await getTeamXI(team._id);
-    if (xi.length >= 2) {
-      eligibleTeams.push({ _id: team._id, xi });
-    }
-    if (eligibleTeams.length === 2) break;
+  // Fallback: look for previously created demo match by venue/title suffix
+  const existingByTag = await Match.findOne({
+    title: /Live Demo T20$/i,
+  })
+    .sort({ createdAt: -1 })
+    .lean();
+  if (existingByTag) {
+    state.matchId = existingByTag._id.toString();
+    return state.matchId;
   }
 
-  if (eligibleTeams.length < 2) {
-    throw new Error(
-      "At least 2 active teams with 2+ active players each are required for the demo match.",
-    );
-  }
-
-  const [teamA, teamB] = eligibleTeams as [
-    { _id: mongoose.Types.ObjectId; xi: mongoose.Types.ObjectId[] },
-    { _id: mongoose.Types.ObjectId; xi: mongoose.Types.ObjectId[] },
-  ];
-
+  const [teamA, teamB] = await pickTwoRandomDemoTeams();
   const creatorId = await resolveAdminUserId(adminUserId);
+
   const created = await Match.create({
-    title: DEMO_MATCH_TITLE,
+    title: `${teamA.name} vs ${teamB.name} — Live Demo T20`,
     teams: [teamA._id, teamB._id],
     playingXI: [
       { team: teamA._id, players: teamA.xi },
       { team: teamB._id, players: teamB.xi },
     ],
     format: "T20",
-    venue: "Krikbuzz Live Demo Arena",
+    venue: pick(DEMO_VENUES),
     startTime: new Date(),
     status: "upcoming",
     createdBy: creatorId,
@@ -243,25 +303,55 @@ export async function resolveMatchIdOrDemo(rawId: string): Promise<string> {
   return rawId;
 }
 
-async function resetDemoMatchData(matchId: string): Promise<void> {
+async function resetDemoMatchData(matchId: string, randomizeTeams = true): Promise<void> {
   const matchObjectId = new mongoose.Types.ObjectId(matchId);
   const nextCycleId = randomUUID();
+
+  let newTeamsPayload:
+    | {
+        title: string;
+        teams: [mongoose.Types.ObjectId, mongoose.Types.ObjectId];
+        playingXI: { team: mongoose.Types.ObjectId; players: mongoose.Types.ObjectId[] }[];
+        venue: string;
+      }
+    | null = null;
+
+  if (randomizeTeams) {
+    const [teamA, teamB] = await pickTwoRandomDemoTeams();
+    newTeamsPayload = {
+      title: `${teamA.name} vs ${teamB.name} — Live Demo T20`,
+      teams: [teamA._id, teamB._id],
+      playingXI: [
+        { team: teamA._id, players: teamA.xi },
+        { team: teamB._id, players: teamB.xi },
+      ],
+      venue: pick(DEMO_VENUES),
+    };
+  }
+
   const session = await mongoose.startSession();
   try {
     await session.withTransaction(async () => {
-      await Promise.all([
-        Ball.deleteMany({ matchId: matchObjectId }, { session }),
-        Innings.deleteMany({ matchId: matchObjectId }, { session }),
-        Match.updateOne(
-          { _id: matchObjectId },
-          { $set: { status: "upcoming", startTime: new Date() } },
-          { session },
-        ),
-      ]);
+      // Execute sequentially: MongoDB replica-set transactions forbid concurrent ops on the same session
+      await Ball.deleteMany({ matchId: matchObjectId }, { session });
+      await Innings.deleteMany({ matchId: matchObjectId }, { session });
+      await deleteCommentaryForMatch(matchObjectId, session);
+      await Match.updateOne(
+        { _id: matchObjectId },
+        {
+          $set: {
+            status: "upcoming",
+            startTime: new Date(),
+            ...(newTeamsPayload ?? {}),
+          },
+        },
+        { session },
+      );
     });
   } finally {
     await session.endSession();
   }
+
   state.cycleId = nextCycleId;
   state.lastResetAt = new Date().toISOString();
   state.pendingResetTicks = 0;
@@ -276,28 +366,94 @@ async function startNextDemoInnings(matchId: string, inningsNumber: 1 | 2) {
   const battingTeam = inningsNumber === 1 ? teamAId : teamBId;
   const bowlingTeam = inningsNumber === 1 ? teamBId : teamAId;
 
+  const { battingOrder } = await getTeamPlayersOrderedForMatch(
+    new mongoose.Types.ObjectId(battingTeam),
+  );
+  const { bowlingPool } = await getTeamPlayersOrderedForMatch(
+    new mongoose.Types.ObjectId(bowlingTeam),
+  );
+
+  // Align strictly with the match's saved Playing XI
   const batEntry = match.playingXI.find((e) => e.team.toString() === battingTeam);
   const bowlEntry = match.playingXI.find((e) => e.team.toString() === bowlingTeam);
+  const batXI = new Set((batEntry?.players ?? []).map((p) => p.toString()));
+  const bowlXI = new Set((bowlEntry?.players ?? []).map((p) => p.toString()));
 
-  const batPlayers = (batEntry?.players ?? []).map((p) => p.toString());
-  const bowlPlayers = (bowlEntry?.players ?? []).map((p) => p.toString());
+  const orderedBatters = battingOrder.map((p) => p.toString()).filter((id) => batXI.has(id));
+  const orderedBowlers = bowlingPool.map((p) => p.toString()).filter((id) => bowlXI.has(id));
 
-  if (batPlayers.length < 2 || bowlPlayers.length < 1) {
-    throw new Error("Demo match teams need at least 2 batters and 1 bowler.");
+  if (orderedBatters.length < 2 || orderedBowlers.length < 1) {
+    throw new Error("Demo match teams need at least 2 batters and 1 bowler in Playing XI.");
   }
 
   const innings = await startInnings(matchId, {
     inningsNumber,
     battingTeam,
     bowlingTeam,
-    striker: batPlayers[0]!,
-    nonStriker: batPlayers[1]!,
-    bowler: bowlPlayers[bowlPlayers.length - 1]!,
+    striker: orderedBatters[0]!,
+    nonStriker: orderedBatters[1]!,
+    bowler: orderedBowlers[0]!,
     maxOvers: 20,
   });
 
   broadcastInningsUpdated(matchId, innings);
   return innings;
+}
+
+async function pickEligibleBowler(
+  matchId: mongoose.Types.ObjectId,
+  inningsNumber: number,
+  bowlingTeamId: string,
+  xiPlayers: string[],
+  lastBowlerId: string | undefined,
+  maxOversPerBowler: number | null,
+): Promise<string | null> {
+  // Fetch legal balls already bowled by each bowler in this innings
+  const bowlerBallsAgg = await Ball.aggregate<{ _id: mongoose.Types.ObjectId; legalBalls: number }>([
+    {
+      $match: {
+        matchId,
+        inningsNumber,
+        isLegalDelivery: true,
+      },
+    },
+    { $group: { _id: "$bowler", legalBalls: { $sum: 1 } } },
+  ]);
+
+  const legalBallsByBowler = new Map(
+    bowlerBallsAgg.map((b) => [b._id.toString(), b.legalBalls]),
+  );
+
+  // Sort preferred bowlers first (bowler -> all_rounder -> batter -> wk)
+  const playerDocs = await Player.find({
+    _id: { $in: xiPlayers.map((id) => new mongoose.Types.ObjectId(id)) },
+    team: new mongoose.Types.ObjectId(bowlingTeamId),
+  })
+    .select("_id role")
+    .lean();
+
+  const roleMap = new Map(playerDocs.map((p) => [p._id.toString(), p.role]));
+
+  const maxLegalBalls = maxOversPerBowler !== null ? maxOversPerBowler * 6 : Infinity;
+
+  const eligible = xiPlayers
+    .filter((id) => id !== lastBowlerId)
+    .filter((id) => (legalBallsByBowler.get(id) ?? 0) < maxLegalBalls)
+    .sort((a, b) => {
+      const weightDiff =
+        (BOWLING_ORDER_WEIGHT[roleMap.get(a) ?? "batter"] ?? 5) -
+        (BOWLING_ORDER_WEIGHT[roleMap.get(b) ?? "batter"] ?? 5);
+      if (weightDiff !== 0) return weightDiff;
+      return (legalBallsByBowler.get(a) ?? 0) - (legalBallsByBowler.get(b) ?? 0);
+    });
+
+  if (eligible.length > 0) return eligible[0]!;
+
+  // Fallback if only 1 bowler left under quota
+  const anyUnderQuota = xiPlayers.filter(
+    (id) => (legalBallsByBowler.get(id) ?? 0) < maxLegalBalls,
+  );
+  return anyUnderQuota[0] ?? null;
 }
 
 async function runTick(adminUserId: string): Promise<void> {
@@ -322,16 +478,29 @@ async function runTick(adminUserId: string): Promise<void> {
     if (!activeInnings) {
       const hasSecond = inningsList.some((i) => i.inningsNumber === 2);
       if (!hasSecond) {
+        // 1-tick innings break so fans see Innings 1 final summary before chase starts
+        if (state.pendingResetTicks < 1) {
+          state.pendingResetTicks += 1;
+          return;
+        }
+        state.pendingResetTicks = 0;
         await startNextDemoInnings(matchId, 2);
         return;
       }
 
-      // Pause briefly for 1 tick after match ends, then reset and keep running
-      if (state.pendingResetTicks < 1) {
+      // When simulating a user-selected real match, STOP cleanly when finished (never wipe real data!)
+      if (state.isCustomMatch) {
+        stopDemoSimulator();
+        state.lastError = null;
+        return;
+      }
+
+      // 3-tick post-match pause so fans can see final match result before a brand new match begins
+      if (state.pendingResetTicks < 3) {
         state.pendingResetTicks += 1;
         return;
       }
-      await resetDemoMatchData(matchId);
+      await resetDemoMatchData(matchId, true);
       await startNextDemoInnings(matchId, 1);
       return;
     }
@@ -353,8 +522,9 @@ async function runTick(adminUserId: string): Promise<void> {
       ]);
       const nextBatter = xi.find((id) => !blocked.has(id));
       if (!nextBatter) {
-        await resetDemoMatchData(matchId);
-        await startNextDemoInnings(matchId, 1);
+        // Properly complete this innings (all out) so Innings 2 starts cleanly
+        const completed = await completeInnings(matchId, activeInnings.inningsNumber, "all_out");
+        broadcastInningsUpdated(matchId, completed);
         return;
       }
       const updated = await setNextBatter(matchId, activeInnings.inningsNumber, nextBatter);
@@ -362,23 +532,33 @@ async function runTick(adminUserId: string): Promise<void> {
       return;
     }
 
-    // Handle required new bowler after over completion
+    // Handle required new bowler after over completion (respecting 4-over quota + no consecutive overs)
     if (activeInnings.needsNewBowler) {
       const bowlTeamId = activeInnings.bowlingTeam.toString();
       const xi =
         match.playingXI
           .find((e) => e.team.toString() === bowlTeamId)
           ?.players.map((p) => p.toString()) ?? [];
-      const lastBowler = activeInnings.lastOverBowler?.toString();
-      const eligible = xi.filter((id) => id !== lastBowler);
-      const nextBowler = eligible.length > 0 ? pick(eligible) : xi[0];
-      if (!nextBowler) return;
+      const maxPerBowler = getMaxOversPerBowler(match.format, activeInnings.maxOvers);
+      const nextBowler = await pickEligibleBowler(
+        matchObjectId,
+        activeInnings.inningsNumber,
+        bowlTeamId,
+        xi,
+        activeInnings.lastOverBowler?.toString(),
+        maxPerBowler,
+      );
+      if (!nextBowler) {
+        const completed = await completeInnings(matchId, activeInnings.inningsNumber, "manual");
+        broadcastInningsUpdated(matchId, completed);
+        return;
+      }
       const updated = await setNextBowler(matchId, activeInnings.inningsNumber, nextBowler);
       broadcastInningsUpdated(matchId, updated);
       return;
     }
 
-    const delivery = generateRealisticDelivery();
+    const delivery = generateRealisticDelivery(activeInnings.legalBalls);
     const result = await recordDelivery(
       matchId,
       activeInnings.inningsNumber,
@@ -391,6 +571,7 @@ async function runTick(adminUserId: string): Promise<void> {
 
     if (!result.idempotentReplay && result.innings) {
       broadcastBallRecorded(matchId, result.ball, result.innings);
+      scheduleBallCommentary(matchId, result.ball, result.innings);
       state.deliveriesGenerated += 1;
     }
     state.lastError = null;
@@ -405,14 +586,34 @@ async function runTick(adminUserId: string): Promise<void> {
 export async function startDemoSimulator(
   adminUserId: string,
   intervalMs?: number,
+  targetMatchId?: string,
 ) {
   if (state.running && state.timer) {
     return getDemoSimulatorStatus();
   }
 
   const nextInterval = clampInterval(intervalMs);
-  const matchId = await ensureDemoMatch(adminUserId);
   const userId = await resolveAdminUserId(adminUserId);
+  let matchId: string;
+
+  if (targetMatchId && targetMatchId !== "demo") {
+    if (!mongoose.Types.ObjectId.isValid(targetMatchId)) {
+      throw new Error("Invalid match ID selected for simulation.");
+    }
+    const targetMatch = await Match.findById(targetMatchId).select("status").lean();
+    if (!targetMatch) {
+      throw new Error("Selected match not found.");
+    }
+    if (targetMatch.status === "completed") {
+      throw new Error("Cannot simulate a completed match.");
+    }
+    matchId = targetMatchId;
+    state.isCustomMatch = true;
+    state.cycleId = randomUUID();
+  } else {
+    matchId = await ensureDemoMatch(adminUserId);
+    state.isCustomMatch = false;
+  }
 
   state.intervalMs = nextInterval;
   state.matchId = matchId;
@@ -425,7 +626,6 @@ export async function startDemoSimulator(
     void runTick(userId);
   }, state.intervalMs);
 
-  // Trigger an immediate first step so admin sees action right away
   void runTick(userId);
 
   return getDemoSimulatorStatus();
@@ -438,6 +638,31 @@ export function stopDemoSimulator() {
   }
   state.running = false;
   return getDemoSimulatorStatus();
+}
+
+export async function createFreshDemoMatch(adminUserId?: string): Promise<string> {
+  const [teamA, teamB] = await pickTwoRandomDemoTeams();
+  const creatorId = await resolveAdminUserId(adminUserId);
+  const created = await Match.create({
+    title: `${teamA.name} vs ${teamB.name} — Live Demo T20`,
+    teams: [teamA._id, teamB._id],
+    playingXI: [
+      { team: teamA._id, players: teamA.xi },
+      { team: teamB._id, players: teamB.xi },
+    ],
+    format: "T20",
+    venue: pick(DEMO_VENUES),
+    startTime: new Date(),
+    status: "upcoming",
+    createdBy: creatorId,
+  });
+
+  state.matchId = created._id.toString();
+  state.cycleId = randomUUID();
+  state.lastResetAt = new Date().toISOString();
+  state.pendingResetTicks = 0;
+  setMatchCycleId(state.matchId, state.cycleId);
+  return state.matchId;
 }
 
 export async function restartDemoSimulator(
@@ -453,17 +678,19 @@ export async function restartDemoSimulator(
     attempts += 1;
   }
 
-  const matchId = await ensureDemoMatch(adminUserId);
-  await resetDemoMatchData(matchId);
+  // Keep the previous demo match saved in MongoDB (still in progress/live) and create a brand new match
+  state.isCustomMatch = false;
+  const matchId = await createFreshDemoMatch(adminUserId);
   state.deliveriesGenerated = 0;
 
-  return startDemoSimulator(adminUserId, intervalMs ?? state.intervalMs);
+  return startDemoSimulator(adminUserId, intervalMs ?? state.intervalMs, matchId);
 }
 
 export function getDemoSimulatorStatus() {
   return {
     running: state.running,
-    alias: "demo",
+    alias: state.isCustomMatch ? "custom" : "demo",
+    isCustomMatch: state.isCustomMatch,
     matchId: state.matchId,
     cycleId: state.cycleId,
     title: DEMO_MATCH_TITLE,
