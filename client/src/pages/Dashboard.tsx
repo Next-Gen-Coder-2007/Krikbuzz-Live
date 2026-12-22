@@ -1,9 +1,31 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import { LogOut, ShieldCheck } from "lucide-react";
+import {
+  Calendar,
+  LogOut,
+  MapPin,
+  Radio,
+  RefreshCw,
+  ShieldCheck,
+  Wifi,
+  WifiOff,
+} from "lucide-react";
 import { api, getApiErrorMessage } from "../api/client.ts";
-import { useMessage } from "../context/MessageContext.tsx";
 import Loader from "../components/Loader.tsx";
+import ScorecardPanel from "../components/admin/live/ScorecardPanel.tsx";
+import {
+  resolveId,
+  type LiveBall,
+  type LiveInnings,
+  type MatchScorecard,
+} from "../components/admin/live/types.ts";
+import { useMatchWebSocket } from "../components/admin/live/useMatchWebSocket.ts";
+import MatchStatusBadge, {
+  MatchFormatBadge,
+} from "../components/admin/matches/MatchStatusBadge.tsx";
+import type { Match } from "../components/admin/matches/types.ts";
+import TeamLogo from "../components/admin/teams/TeamLogo.tsx";
+import { useMessage } from "../context/MessageContext.tsx";
 
 interface AuthUser {
   id: string;
@@ -12,14 +34,47 @@ interface AuthUser {
   role: "fan" | "admin";
 }
 
+type StatusTab = "all" | "live" | "upcoming" | "completed";
+
+const STATUS_TABS: { value: StatusTab; label: string }[] = [
+  { value: "all", label: "All" },
+  { value: "live", label: "Live" },
+  { value: "upcoming", label: "Upcoming" },
+  { value: "completed", label: "Completed" },
+];
+
+function formatStartTime(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return iso;
+  return date.toLocaleString(undefined, {
+    month: "short",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
 export default function Dashboard() {
   const [user, setUser] = useState<AuthUser | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [authLoading, setAuthLoading] = useState(true);
   const [loggingOut, setLoggingOut] = useState(false);
+
+  const [matches, setMatches] = useState<Match[]>([]);
+  const [matchesLoading, setMatchesLoading] = useState(false);
+  const [statusTab, setStatusTab] = useState<StatusTab>("all");
+  const [selectedMatchId, setSelectedMatchId] = useState<string | null>(null);
+
+  const [inningsList, setInningsList] = useState<LiveInnings[]>([]);
+  const [selectedInningsNumber, setSelectedInningsNumber] = useState<number | null>(null);
+  const [recentBalls, setRecentBalls] = useState<LiveBall[]>([]);
+  const [scorecard, setScorecard] = useState<MatchScorecard | null>(null);
+  const [loadingMatchState, setLoadingMatchState] = useState(false);
+
   const warnedRef = useRef(false);
   const navigate = useNavigate();
   const { showError, showSuccess, showWarning } = useMessage();
 
+  // Verify auth session
   useEffect(() => {
     let active = true;
     api
@@ -28,21 +83,149 @@ export default function Dashboard() {
         if (active) setUser(data.user);
       })
       .catch(() => {
-        if (active) {
-          if (!warnedRef.current) {
-            warnedRef.current = true;
-            showWarning("Please login first.");
-          }
-          navigate("/login", { replace: true });
+        if (!active) return;
+        if (!warnedRef.current) {
+          warnedRef.current = true;
+          showWarning("Please login first.");
         }
+        navigate("/login", { replace: true });
       })
       .finally(() => {
-        if (active) setLoading(false);
+        if (active) setAuthLoading(false);
       });
     return () => {
       active = false;
     };
   }, [navigate, showWarning]);
+
+  const fetchMatches = useCallback(async () => {
+    setMatchesLoading(true);
+    try {
+      const { data } = await api.get<{ matches: Match[] }>("/matches?limit=50");
+      // Sort live matches first, then upcoming, then completed
+      const order: Record<Match["status"], number> = {
+        live: 0,
+        upcoming: 1,
+        completed: 2,
+      };
+      const sorted = [...data.matches].sort((a, b) => order[a.status] - order[b.status]);
+      setMatches(sorted);
+      setSelectedMatchId((prev) =>
+        prev && sorted.some((m) => m.id === prev) ? prev : sorted[0]?.id ?? null,
+      );
+    } catch (err) {
+      showError(getApiErrorMessage(err, "Failed to load matches."));
+    } finally {
+      setMatchesLoading(false);
+    }
+  }, [showError]);
+
+  useEffect(() => {
+    if (user) {
+      void fetchMatches();
+    }
+  }, [user, fetchMatches]);
+
+  const refreshScorecard = useCallback(async (matchId: string) => {
+    try {
+      const { data } = await api.get<MatchScorecard>(`/matches/${matchId}/scorecard`);
+      setScorecard(data);
+    } catch {
+      // Non-blocking refresh
+    }
+  }, []);
+
+  const fetchMatchState = useCallback(
+    async (matchId: string) => {
+      setLoadingMatchState(true);
+      try {
+        const [innRes, ballsRes, scRes] = await Promise.all([
+          api.get<{ innings: LiveInnings[] }>(`/matches/${matchId}/innings`),
+          api.get<{ balls: LiveBall[] }>(`/matches/${matchId}/balls?limit=30&order=desc`),
+          api.get<MatchScorecard>(`/matches/${matchId}/scorecard`),
+        ]);
+        setInningsList(innRes.data.innings);
+        setRecentBalls(ballsRes.data.balls);
+        setScorecard(scRes.data);
+
+        const active =
+          innRes.data.innings.find((i) => i.status === "in_progress") ??
+          innRes.data.innings[innRes.data.innings.length - 1] ??
+          null;
+        setSelectedInningsNumber(active?.inningsNumber ?? null);
+
+        return ballsRes.data.balls.reduce((m, b) => Math.max(m, b.sequence), 0);
+      } catch (err) {
+        showError(getApiErrorMessage(err, "Failed to load match score."));
+        return 0;
+      } finally {
+        setLoadingMatchState(false);
+      }
+    },
+    [showError],
+  );
+
+  const handleWsBall = useCallback(
+    (ball: LiveBall, updatedInnings?: LiveInnings) => {
+      setRecentBalls((prev) => {
+        if (ball.sequence === 1) return [ball];
+        if (prev.some((b) => b.sequence === ball.sequence)) return prev;
+        return [ball, ...prev].sort((a, b) => b.sequence - a.sequence).slice(0, 30);
+      });
+
+      if (updatedInnings) {
+        setInningsList((prev) => {
+          const idx = prev.findIndex((i) => i.id === updatedInnings.id);
+          if (idx === -1) return [...prev, updatedInnings];
+          const next = [...prev];
+          next[idx] = updatedInnings;
+          return next;
+        });
+        setSelectedInningsNumber((prev) =>
+          updatedInnings.status === "in_progress" ? updatedInnings.inningsNumber : prev,
+        );
+      }
+
+      if (selectedMatchId) {
+        void refreshScorecard(selectedMatchId);
+      }
+    },
+    [selectedMatchId, refreshScorecard],
+  );
+
+  const handleWsInningsUpdate = useCallback((innings: LiveInnings) => {
+    setInningsList((prev) => {
+      const idx = prev.findIndex((i) => i.id === innings.id);
+      if (idx === -1) return [...prev, innings];
+      const next = [...prev];
+      next[idx] = innings;
+      return next;
+    });
+    if (innings.status === "in_progress") {
+      setSelectedInningsNumber(innings.inningsNumber);
+    }
+    setMatches((prev) =>
+      prev.map((m) =>
+        m.id === innings.matchId && innings.status === "in_progress"
+          ? { ...m, status: "live" }
+          : m,
+      ),
+    );
+  }, []);
+
+  const { status: wsStatus, setLastSequence } = useMatchWebSocket({
+    matchId: selectedMatchId,
+    onBall: handleWsBall,
+    onInningsUpdate: handleWsInningsUpdate,
+    onSnapshot: (innings) => {
+      if (innings.length > 0) setInningsList(innings);
+    },
+  });
+
+  useEffect(() => {
+    if (!selectedMatchId) return;
+    void fetchMatchState(selectedMatchId).then((maxSeq) => setLastSequence(maxSeq));
+  }, [selectedMatchId, fetchMatchState]);
 
   const handleLogout = async () => {
     setLoggingOut(true);
@@ -57,37 +240,383 @@ export default function Dashboard() {
     }
   };
 
-  if (loading) {
-    return <Loader fullScreen size="lg" text="Loading..." />;
+  const filteredMatches = useMemo(() => {
+    if (statusTab === "all") return matches;
+    return matches.filter((m) => m.status === statusTab);
+  }, [matches, statusTab]);
+
+  const selectedMatch = useMemo(
+    () => matches.find((m) => m.id === selectedMatchId) ?? null,
+    [matches, selectedMatchId],
+  );
+
+  const currentInnings = useMemo(() => {
+    if (selectedInningsNumber !== null) {
+      const exact = inningsList.find((i) => i.inningsNumber === selectedInningsNumber);
+      if (exact) return exact;
+    }
+    return (
+      inningsList.find((i) => i.status === "in_progress") ??
+      inningsList[inningsList.length - 1] ??
+      null
+    );
+  }, [inningsList, selectedInningsNumber]);
+
+  const currentScorecardInnings = useMemo(() => {
+    if (!scorecard || !currentInnings) return null;
+    return (
+      scorecard.innings.find((i) => i.inningsNumber === currentInnings.inningsNumber) ?? null
+    );
+  }, [scorecard, currentInnings]);
+
+  const filteredRecentBalls = useMemo(() => {
+    if (!currentInnings) return recentBalls;
+    return recentBalls.filter((b) => b.inningsNumber === currentInnings.inningsNumber);
+  }, [recentBalls, currentInnings]);
+
+  const playerName = useCallback(
+    (playerId: string | null) => {
+      if (!playerId) return "—";
+      const fromXI = selectedMatch?.playingXI
+        .flatMap((e) => e.players)
+        .find((p) => p.id === playerId);
+      if (fromXI) return fromXI.displayName;
+      const fromBat = currentScorecardInnings?.batting.find((b) => b.playerId === playerId);
+      if (fromBat) return fromBat.name;
+      const fromBowl = currentScorecardInnings?.bowling.find((b) => b.playerId === playerId);
+      if (fromBowl) return fromBowl.name;
+      return "—";
+    },
+    [selectedMatch, currentScorecardInnings],
+  );
+
+  const liveCount = matches.filter((m) => m.status === "live").length;
+
+  if (authLoading) {
+    return <Loader fullScreen size="lg" text="Loading live dashboard..." />;
   }
 
   if (!user) return null;
 
+  const battingTeamId = currentInnings ? resolveId(currentInnings.battingTeam) : null;
+  const battingTeam = battingTeamId
+    ? selectedMatch?.teams.find((t) => t.id === battingTeamId) ?? null
+    : null;
+
   return (
-    <main className="min-h-screen w-full bg-white flex flex-col items-center justify-center gap-6 px-4">
-      <h1 className="text-4xl sm:text-5xl font-extrabold tracking-tight text-[#111827] text-center">
-        {user.name}
-      </h1>
-      <div className="flex flex-wrap items-center justify-center gap-3">
-        {user.role === "admin" && (
+    <div className="min-h-screen w-full bg-[#F8FAFC] flex flex-col">
+      <header className="sticky top-0 z-20 border-b border-[#E2E8F0] bg-white">
+        <div className="mx-auto flex h-16 max-w-7xl items-center justify-between gap-4 px-4 sm:px-6 lg:px-8">
           <Link
-            to="/admin"
-            className="min-h-11 px-6 rounded-xl bg-[#3B82F6] text-white text-sm font-semibold inline-flex items-center gap-2 hover:bg-[#2563EB] transition-colors"
+            to="/"
+            className="inline-flex items-center gap-2.5 rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3B82F6]"
           >
-            <ShieldCheck className="h-4 w-4" strokeWidth={2} />
-            Admin
+            <img
+              src="/logo.png"
+              alt="Krikbuzz Live logo"
+              className="h-9 w-9 shrink-0 rounded-md object-contain"
+            />
+            <div className="leading-tight">
+              <p className="text-base font-extrabold tracking-tight text-[#111827]">
+                Krikbuzz<span className="text-[#3B82F6]">.</span>Live
+              </p>
+              <p className="hidden text-[10px] font-bold uppercase tracking-[0.14em] text-[#64748B] sm:block">
+                Fan Live Centre
+              </p>
+            </div>
           </Link>
+
+          <div className="flex items-center gap-2.5">
+            <span
+              className={`hidden sm:inline-flex h-8 items-center gap-1.5 rounded-full border px-3 text-xs font-bold ${
+                wsStatus === "connected"
+                  ? "border-[#A7F3D0] bg-[#ECFDF5] text-[#047857]"
+                  : "border-[#CBD5E1] bg-[#F1F5F9] text-[#475569]"
+              }`}
+            >
+              {wsStatus === "connected" ? (
+                <Wifi className="h-3.5 w-3.5" strokeWidth={2.25} />
+              ) : (
+                <WifiOff className="h-3.5 w-3.5" strokeWidth={2.25} />
+              )}
+              {wsStatus === "connected" ? "Live Feed" : "Syncing"}
+            </span>
+
+            {user.role === "admin" && (
+              <Link
+                to="/admin"
+                className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-[#BFDBFE] bg-[#EFF6FF] px-3 text-xs font-bold text-[#1D4ED8] hover:bg-[#DBEAFE] transition-colors"
+              >
+                <ShieldCheck className="h-3.5 w-3.5" strokeWidth={2.25} />
+                Admin
+              </Link>
+            )}
+
+            <button
+              type="button"
+              onClick={() => void handleLogout()}
+              disabled={loggingOut}
+              className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-[#111827] px-3.5 text-xs font-semibold text-white hover:bg-[#1F2937] transition-colors cursor-pointer disabled:opacity-60"
+            >
+              <LogOut className="h-3.5 w-3.5" strokeWidth={2} />
+              <span className="hidden sm:inline">{loggingOut ? "Logging out..." : "Logout"}</span>
+            </button>
+          </div>
+        </div>
+      </header>
+
+      <main className="mx-auto w-full max-w-7xl flex-1 space-y-6 px-4 py-6 sm:px-6 lg:px-8">
+        <div className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
+          <div>
+            <p className="text-[11px] font-bold uppercase tracking-[0.14em] text-[#2563EB]">
+              Welcome back, {user.name}
+            </p>
+            <h1 className="mt-1 text-2xl sm:text-3xl font-extrabold tracking-tight text-[#111827]">
+              Live Match Dashboard
+            </h1>
+            <p className="mt-1 text-sm text-[#64748B]">
+              Real-time ball-by-ball scores, commentary, and full scorecards.
+              {liveCount > 0 ? ` ${liveCount} match${liveCount === 1 ? "" : "es"} live now.` : ""}
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="inline-flex rounded-lg border border-[#E2E8F0] bg-white p-1">
+              {STATUS_TABS.map((t) => (
+                <button
+                  key={t.value}
+                  type="button"
+                  onClick={() => setStatusTab(t.value)}
+                  className={`h-8 rounded-md px-3 text-xs font-bold transition-colors cursor-pointer ${
+                    statusTab === t.value
+                      ? "bg-[#111827] text-white"
+                      : "text-[#475569] hover:bg-[#F1F5F9]"
+                  }`}
+                >
+                  {t.label}
+                </button>
+              ))}
+            </div>
+
+            <button
+              type="button"
+              onClick={() => void fetchMatches()}
+              aria-label="Refresh matches"
+              className="inline-flex h-10 w-10 items-center justify-center rounded-lg border border-[#E2E8F0] bg-white text-[#475569] hover:bg-[#F1F5F9] cursor-pointer"
+            >
+              <RefreshCw className={`h-4 w-4 ${matchesLoading ? "animate-spin" : ""}`} strokeWidth={2} />
+            </button>
+          </div>
+        </div>
+
+        {matchesLoading && matches.length === 0 ? (
+          <div className="flex justify-center rounded-xl border border-[#E2E8F0] bg-white py-20">
+            <Loader size="md" text="Loading matches..." />
+          </div>
+        ) : filteredMatches.length === 0 ? (
+          <div className="rounded-xl border border-[#E2E8F0] bg-white px-6 py-16 text-center">
+            <Radio className="mx-auto h-8 w-8 text-[#94A3B8]" strokeWidth={1.75} />
+            <h2 className="mt-3 text-base font-extrabold text-[#111827]">
+              No {statusTab === "all" ? "" : `${statusTab} `}matches right now
+            </h2>
+            <p className="mt-1 text-sm text-[#64748B]">
+              Check back soon for live cricket coverage.
+            </p>
+          </div>
+        ) : (
+          <>
+            <section aria-label="Matches strip" className="flex gap-3 overflow-x-auto pb-1">
+              {filteredMatches.map((match) => {
+                const selected = match.id === selectedMatchId;
+                const [teamA, teamB] = match.teams;
+                return (
+                  <button
+                    key={match.id}
+                    type="button"
+                    onClick={() => setSelectedMatchId(match.id)}
+                    className={`flex min-w-[260px] shrink-0 flex-col gap-2 rounded-xl border p-4 text-left transition-colors cursor-pointer ${
+                      selected
+                        ? "border-[#2563EB] bg-[#EFF6FF]"
+                        : "border-[#E2E8F0] bg-white hover:border-[#CBD5E1]"
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <MatchFormatBadge format={match.format} />
+                      <MatchStatusBadge status={match.status} />
+                    </div>
+                    {teamA && teamB && (
+                      <div className="flex items-center gap-2 text-sm font-extrabold text-[#111827]">
+                        <TeamLogo
+                          name={teamA.name}
+                          shortName={teamA.shortName}
+                          accentColor={teamA.primaryColor || "#2563EB"}
+                          logoUrl={teamA.logo}
+                          size="sm"
+                        />
+                        <span>{teamA.shortName}</span>
+                        <span className="text-[10px] font-bold text-[#94A3B8]">VS</span>
+                        <TeamLogo
+                          name={teamB.name}
+                          shortName={teamB.shortName}
+                          accentColor={teamB.primaryColor || "#111827"}
+                          logoUrl={teamB.logo}
+                          size="sm"
+                        />
+                        <span>{teamB.shortName}</span>
+                      </div>
+                    )}
+                    <p className="truncate text-xs font-medium text-[#64748B]">
+                      {match.venue} · {formatStartTime(match.startTime)}
+                    </p>
+                  </button>
+                );
+              })}
+            </section>
+
+            {selectedMatch && (
+              <>
+                <section className="overflow-hidden rounded-xl border border-[#E2E8F0] bg-[#111827] text-white">
+                  <div className="flex flex-col gap-5 p-5 sm:flex-row sm:items-center sm:justify-between sm:p-6">
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <MatchFormatBadge format={selectedMatch.format} />
+                        <MatchStatusBadge status={selectedMatch.status} />
+                        <span className="inline-flex items-center gap-1 text-xs font-medium text-[#94A3B8]">
+                          <MapPin className="h-3.5 w-3.5" strokeWidth={2} />
+                          {selectedMatch.venue}
+                        </span>
+                      </div>
+
+                      <h2 className="mt-2.5 text-xl sm:text-2xl font-extrabold tracking-tight text-white">
+                        {selectedMatch.title}
+                      </h2>
+
+                      <p className="mt-1 inline-flex items-center gap-1.5 text-xs font-medium text-[#94A3B8] tabular-nums">
+                        <Calendar className="h-3.5 w-3.5" strokeWidth={2} />
+                        {formatStartTime(selectedMatch.startTime)}
+                      </p>
+                    </div>
+
+                    {currentInnings ? (
+                      <div className="flex items-center gap-4 rounded-xl border border-white/10 bg-[#181F2E] px-5 py-4">
+                        {battingTeam && (
+                          <TeamLogo
+                            name={battingTeam.name}
+                            shortName={battingTeam.shortName}
+                            accentColor={battingTeam.primaryColor || "#2563EB"}
+                            logoUrl={battingTeam.logo}
+                            size="lg"
+                          />
+                        )}
+                        <div>
+                          <p className="text-[11px] font-bold uppercase tracking-[0.14em] text-[#94A3B8]">
+                            {battingTeam?.shortName ?? "INN"} · Innings{" "}
+                            {currentInnings.inningsNumber}
+                          </p>
+                          <div className="flex items-baseline gap-2.5">
+                            <span className="text-3xl sm:text-4xl font-extrabold tracking-tight tabular-nums">
+                              {currentInnings.totalRuns}/{currentInnings.wickets}
+                            </span>
+                            <span className="text-sm font-bold text-[#94A3B8] tabular-nums">
+                              ({currentInnings.overs}
+                              {currentInnings.maxOvers ? `/${currentInnings.maxOvers}` : ""})
+                            </span>
+                          </div>
+                          <div className="mt-1 flex flex-wrap items-center gap-2 text-xs font-bold tabular-nums">
+                            <span className="text-[#93C5FD]">
+                              CRR {currentInnings.runRate.toFixed(2)}
+                            </span>
+                            {currentInnings.target !== null && (
+                              <span className="text-[#FCD34D]">
+                                Target {currentInnings.target} · RRR{" "}
+                                {currentInnings.requiredRunRate?.toFixed(2) ?? "—"}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="rounded-xl border border-white/10 bg-[#181F2E] px-5 py-4 text-sm font-semibold text-[#CBD5E1]">
+                        Match has not started yet.
+                      </div>
+                    )}
+                  </div>
+
+                  {currentInnings && (
+                    <div className="grid grid-cols-1 divide-y divide-white/10 border-t border-white/10 bg-[#181F2E] sm:grid-cols-3 sm:divide-x sm:divide-y-0">
+                      <div className="px-5 py-3">
+                        <p className="text-[10px] font-bold uppercase tracking-[0.12em] text-[#94A3B8]">
+                          Striker
+                        </p>
+                        <p className="truncate text-sm font-extrabold text-white">
+                          {playerName(currentInnings.currentStriker)} *
+                        </p>
+                      </div>
+                      <div className="px-5 py-3">
+                        <p className="text-[10px] font-bold uppercase tracking-[0.12em] text-[#94A3B8]">
+                          Non-Striker
+                        </p>
+                        <p className="truncate text-sm font-bold text-[#E2E8F0]">
+                          {playerName(currentInnings.currentNonStriker)}
+                        </p>
+                      </div>
+                      <div className="px-5 py-3">
+                        <p className="text-[10px] font-bold uppercase tracking-[0.12em] text-[#94A3B8]">
+                          Bowler
+                        </p>
+                        <p className="truncate text-sm font-extrabold text-white">
+                          {playerName(currentInnings.currentBowler)}
+                        </p>
+                      </div>
+                    </div>
+                  )}
+                </section>
+
+                {inningsList.length > 1 && (
+                  <div className="flex flex-wrap items-center gap-2">
+                    {inningsList.map((inn) => {
+                      const active = currentInnings?.inningsNumber === inn.inningsNumber;
+                      const team = selectedMatch.teams.find(
+                        (t) => t.id === resolveId(inn.battingTeam),
+                      );
+                      return (
+                        <button
+                          key={inn.id}
+                          type="button"
+                          onClick={() => setSelectedInningsNumber(inn.inningsNumber)}
+                          className={`inline-flex h-9 items-center gap-2 rounded-lg border px-3.5 text-xs font-bold tabular-nums transition-colors cursor-pointer ${
+                            active
+                              ? "border-[#2563EB] bg-[#EFF6FF] text-[#1D4ED8]"
+                              : "border-[#E2E8F0] bg-white text-[#475569] hover:bg-[#F8FAFC]"
+                          }`}
+                        >
+                          <span>
+                            Innings {inn.inningsNumber} ({team?.shortName ?? "—"})
+                          </span>
+                          <span className="font-extrabold">
+                            {inn.totalRuns}/{inn.wickets} ({inn.overs})
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {loadingMatchState ? (
+                  <div className="flex justify-center rounded-xl border border-[#E2E8F0] bg-white py-16">
+                    <Loader size="md" text="Loading live scorecard..." />
+                  </div>
+                ) : (
+                  <ScorecardPanel
+                    recentBalls={filteredRecentBalls}
+                    scorecardInnings={currentScorecardInnings}
+                  />
+                )}
+              </>
+            )}
+          </>
         )}
-        <button
-          type="button"
-          onClick={handleLogout}
-          disabled={loggingOut}
-          className="min-h-11 px-6 rounded-xl bg-[#111827] text-white text-sm font-semibold inline-flex items-center gap-2 hover:bg-[#3B82F6] transition-colors cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
-        >
-          <LogOut className="h-4 w-4" strokeWidth={2} />
-          {loggingOut ? "Logging out..." : "Logout"}
-        </button>
-      </div>
-    </main>
+      </main>
+    </div>
   );
 }
