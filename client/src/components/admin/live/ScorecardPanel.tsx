@@ -20,6 +20,73 @@ function getBallBadgeColor(ball: LiveBall): string {
   return "border-[#E2E8F0] bg-[#F8FAFC] text-[#334155]";
 }
 
+function getBallRowStyle(ball: LiveBall): string {
+  if (ball.wicket?.isWicket) return "bg-[#FEF2F2]/70";
+  if (ball.boundaryType === "six") return "bg-[#ECFDF5]/70";
+  if (ball.boundaryType === "four") return "bg-[#EFF6FF]/70";
+  if (ball.extras.type === "wide" || ball.extras.type === "no_ball") return "bg-[#FFFBEB]/60";
+  return "bg-white";
+}
+
+function getShortPlayerName(val: unknown): string {
+  if (val && typeof val === "object") {
+    const p = val as { displayName?: string; fullName?: string };
+    return p.displayName || p.fullName || "";
+  }
+  return "";
+}
+
+function formatDeliveryDescription(ball: LiveBall): { headline: string; tone: string } {
+  if (ball.wicket?.isWicket) {
+    const kind = ball.wicket.kind ? ball.wicket.kind.replace(/_/g, " ") : "out";
+    const outName = getShortPlayerName(ball.wicket.playerOut);
+    return {
+      headline: outName ? `WICKET! ${outName} (${kind})` : `WICKET! (${kind})`,
+      tone: "text-[#B91C1C] font-extrabold",
+    };
+  }
+  if (ball.boundaryType === "six") {
+    return { headline: "SIX! Over the boundary", tone: "text-[#047857] font-extrabold" };
+  }
+  if (ball.boundaryType === "four") {
+    return { headline: "FOUR! Crisp boundary", tone: "text-[#1D4ED8] font-extrabold" };
+  }
+  if (ball.extras.type === "wide") {
+    return {
+      headline: ball.extras.wide > 1 ? `Wide (${ball.extras.wide} extras)` : "Wide ball",
+      tone: "text-[#B45309] font-bold",
+    };
+  }
+  if (ball.extras.type === "no_ball") {
+    return {
+      headline:
+        ball.runsOffBat > 0
+          ? `No-ball + ${ball.runsOffBat} off the bat`
+          : "No-ball (extra run)",
+      tone: "text-[#B45309] font-bold",
+    };
+  }
+  if (ball.extras.type === "bye") {
+    return {
+      headline: `${ball.extras.bye} bye${ball.extras.bye === 1 ? "" : "s"}`,
+      tone: "text-[#475569] font-semibold",
+    };
+  }
+  if (ball.extras.type === "leg_bye") {
+    return {
+      headline: `${ball.extras.legBye} leg-bye${ball.extras.legBye === 1 ? "" : "s"}`,
+      tone: "text-[#475569] font-semibold",
+    };
+  }
+  if (ball.runsOffBat === 0) {
+    return { headline: "No run · Dot ball", tone: "text-[#64748B] font-semibold" };
+  }
+  return {
+    headline: ball.runsOffBat === 1 ? "1 run" : `${ball.runsOffBat} runs`,
+    tone: "text-[#1E293B] font-bold",
+  };
+}
+
 export default function ScorecardPanel({
   recentBalls,
   scorecardInnings,
@@ -56,32 +123,42 @@ export default function ScorecardPanel({
               ))}
             </div>
 
-            <div className="mt-4 divide-y divide-[#E2E8F0] rounded-lg border border-[#E2E8F0]">
-              {recentBalls.slice(0, 6).map((ball) => (
-                <div
-                  key={ball.sequence}
-                  className="flex items-start justify-between gap-3 px-3.5 py-2.5 text-xs"
-                >
-                  <div className="min-w-0">
-                    <span className="font-extrabold text-[#111827] tabular-nums">
-                      {ball.over}.{ball.ballInOver}
-                    </span>
-                    <span className="ml-2 font-medium text-[#475569]">
-                      {ball.commentary ||
-                        (ball.wicket?.isWicket
-                          ? `Wicket! (${ball.wicket.kind?.replace(/_/g, " ")})`
-                          : ball.extras.type !== "none"
-                            ? `${ball.extras.type.replace(/_/g, " ")} — ${ball.totalRuns} run(s)`
-                            : `${ball.runsOffBat} run(s)`)}
+            <div className="mt-4 divide-y divide-[#E2E8F0] overflow-hidden rounded-lg border border-[#E2E8F0]">
+              {recentBalls.slice(0, 6).map((ball) => {
+                const bowlerName = getShortPlayerName(ball.bowler);
+                const strikerName = getShortPlayerName(ball.striker);
+                const { headline, tone } = formatDeliveryDescription(ball);
+
+                return (
+                  <div
+                    key={ball.sequence}
+                    className={`flex items-center justify-between gap-3 px-3.5 py-2.5 text-xs ${getBallRowStyle(ball)}`}
+                  >
+                    <div className="flex min-w-0 items-center gap-2.5">
+                      <span className="inline-flex h-6 min-w-10 shrink-0 items-center justify-center rounded bg-[#111827] px-1.5 font-mono text-[11px] font-bold text-white tabular-nums">
+                        {ball.over}.{ball.ballInOver}
+                      </span>
+                      <div className="min-w-0">
+                        {bowlerName && strikerName && (
+                          <p className="truncate text-[11px] font-semibold text-[#64748B]">
+                            <span className="text-[#334155]">{bowlerName}</span>
+                            {" to "}
+                            <span className="text-[#111827]">{strikerName}</span>
+                          </p>
+                        )}
+                        <p className={`truncate text-xs ${tone}`}>
+                          {ball.commentary ? ball.commentary : headline}
+                        </p>
+                      </div>
+                    </div>
+                    <span
+                      className={`inline-flex h-7 min-w-7 shrink-0 items-center justify-center rounded-full border px-2 text-[11px] font-extrabold tabular-nums ${getBallBadgeColor(ball)}`}
+                    >
+                      {getBallBadgeText(ball)}
                     </span>
                   </div>
-                  <span
-                    className={`shrink-0 rounded-full border px-2 py-0.5 text-[10px] font-extrabold tabular-nums ${getBallBadgeColor(ball)}`}
-                  >
-                    {getBallBadgeText(ball)}
-                  </span>
-                </div>
-              ))}
+                );
+              })}
             </div>
           </>
         )}
