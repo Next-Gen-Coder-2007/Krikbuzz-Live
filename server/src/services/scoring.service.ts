@@ -94,6 +94,27 @@ export function formatInnings(innings: InningsDocument) {
 }
 
 export function formatBall(ball: BallDocument) {
+  const extras = ball.extras
+    ? {
+        type: ball.extras.type,
+        wide: ball.extras.wide,
+        noBall: ball.extras.noBall,
+        bye: ball.extras.bye,
+        legBye: ball.extras.legBye,
+        penalty: ball.extras.penalty,
+        total: ball.extras.total,
+      }
+    : { type: "none", wide: 0, noBall: 0, bye: 0, legBye: 0, penalty: 0, total: 0 };
+
+  const wicket = ball.wicket
+    ? {
+        isWicket: Boolean(ball.wicket.isWicket),
+        ...(ball.wicket.kind ? { kind: ball.wicket.kind } : {}),
+        ...(ball.wicket.playerOut ? { playerOut: ball.wicket.playerOut } : {}),
+        ...(ball.wicket.fielder ? { fielder: ball.wicket.fielder } : {}),
+      }
+    : { isWicket: false };
+
   return {
     id: ball._id.toString(),
     matchId: ball.matchId.toString(),
@@ -108,18 +129,18 @@ export function formatBall(ball: BallDocument) {
     nonStriker: ball.nonStriker,
     bowler: ball.bowler,
     runsOffBat: ball.runsOffBat,
-    extras: ball.extras,
+    extras,
     totalRuns: ball.totalRuns,
     bowlerRunsConceded: ball.bowlerRunsConceded,
     isBoundary: ball.isBoundary,
     boundaryType: ball.boundaryType,
-    wicket: ball.wicket,
+    wicket,
     isBowlerWicket: ball.isBowlerWicket,
     strikeRotated: ball.strikeRotated,
     overCompleted: ball.overCompleted,
     inningsCompleted: ball.inningsCompleted,
     ...(ball.commentary ? { commentary: ball.commentary } : {}),
-    recordedBy: ball.recordedBy,
+    recordedBy: ball.recordedBy ? ball.recordedBy.toString() : undefined,
     createdAt: ball.createdAt.toISOString(),
   };
 }
@@ -313,7 +334,7 @@ export async function recordDelivery(
   const session = await mongoose.startSession();
   try {
     let result: {
-      ball: ReturnType<typeof formatBall>;
+      ball: { sequence: number } & Record<string, unknown>;
       innings: ReturnType<typeof formatInnings>;
       idempotentReplay: boolean;
     } | null = null;
@@ -490,8 +511,57 @@ export async function recordDelivery(
         );
       }
 
+      // Hydrate player summaries in a single query so WS clients and AI commentary always get real names
+      const playerIdSet = new Set<string>([
+        ballDoc!.striker.toString(),
+        ballDoc!.nonStriker.toString(),
+        ballDoc!.bowler.toString(),
+      ]);
+      if (ballDoc!.wicket?.playerOut) playerIdSet.add(ballDoc!.wicket.playerOut.toString());
+      if (ballDoc!.wicket?.fielder) playerIdSet.add(ballDoc!.wicket.fielder.toString());
+
+      const playerDocs = await Player.find({
+        _id: { $in: Array.from(playerIdSet).map((id) => new mongoose.Types.ObjectId(id)) },
+      })
+        .select("displayName fullName role")
+        .session(session)
+        .lean();
+      const playerMap = new Map(playerDocs.map((p) => [p._id.toString(), p]));
+      const pickPlayer = (id: mongoose.Types.ObjectId | undefined | null) => {
+        if (!id) return undefined;
+        const found = playerMap.get(id.toString());
+        return found
+          ? {
+              _id: found._id.toString(),
+              displayName: found.displayName,
+              fullName: found.fullName,
+              role: found.role,
+            }
+          : id.toString();
+      };
+
+      const rawBall = formatBall(ballDoc!);
+      const hydratedBall = {
+        ...rawBall,
+        striker: pickPlayer(ballDoc!.striker) ?? rawBall.striker.toString(),
+        nonStriker: pickPlayer(ballDoc!.nonStriker) ?? rawBall.nonStriker.toString(),
+        bowler: pickPlayer(ballDoc!.bowler) ?? rawBall.bowler.toString(),
+        wicket: rawBall.wicket.isWicket
+          ? {
+              isWicket: true,
+              ...(rawBall.wicket.kind ? { kind: rawBall.wicket.kind } : {}),
+              ...(ballDoc!.wicket?.playerOut
+                ? { playerOut: pickPlayer(ballDoc!.wicket.playerOut) ?? ballDoc!.wicket.playerOut.toString() }
+                : {}),
+              ...(ballDoc!.wicket?.fielder
+                ? { fielder: pickPlayer(ballDoc!.wicket.fielder) ?? ballDoc!.wicket.fielder.toString() }
+                : {}),
+            }
+          : { isWicket: false },
+      };
+
       result = {
-        ball: formatBall(ballDoc!),
+        ball: hydratedBall,
         innings: formatInnings(updatedInnings),
         idempotentReplay: false,
       };
@@ -649,10 +719,9 @@ export async function completeInnings(
   try {
     let resultDoc: InningsDocument | null = null;
     await session.withTransaction(async () => {
-      const [match, innings] = await Promise.all([
-        Match.findById(matchObjectId).session(session).lean(),
-        Innings.findOne({ matchId: matchObjectId, inningsNumber }).session(session),
-      ]);
+      // Execute sequentially: MongoDB replica-set transactions forbid concurrent ops on the same session
+      const match = await Match.findById(matchObjectId).session(session).lean();
+      const innings = await Innings.findOne({ matchId: matchObjectId, inningsNumber }).session(session);
 
       if (!match) throw new ScoringRuleError("Match not found.", 404);
       if (!innings) throw new ScoringRuleError(`Innings ${inningsNumber} not found.`, 404);
