@@ -1,7 +1,8 @@
 import { useState, useEffect } from "react";
 import { Link } from "react-router-dom";
-import { Menu, X } from "lucide-react";
+import { Menu, X, LayoutDashboard } from "lucide-react";
 import { motion, AnimatePresence } from "framer-motion";
+import { api } from "../../api/client.ts";
 
 const NAV_LINKS = [
   { label: "Match Centre", href: "#match-centre" },
@@ -13,6 +14,22 @@ const NAV_LINKS = [
 export default function Navbar() {
   const [open, setOpen] = useState(false);
   const [scrolled, setScrolled] = useState(false);
+  const [isAuthenticated, setIsAuthenticated] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    api
+      .get("/auth/me")
+      .then(() => {
+        if (active) setIsAuthenticated(true);
+      })
+      .catch(() => {
+        if (active) setIsAuthenticated(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -75,23 +92,35 @@ export default function Navbar() {
         </nav>
 
         <div className="hidden md:flex items-center gap-2">
-          <Link
-            to="/login"
-            className={[
-              "h-9 px-4 rounded-md text-sm font-semibold transition-colors inline-flex items-center justify-center border",
-              scrolled
-                ? "text-[#111827] border-[#E5E7EB] hover:border-[#111827]"
-                : "text-white border-white/30 bg-white/10 hover:bg-white/20",
-            ].join(" ")}
-          >
-            Login
-          </Link>
-          <Link
-            to="/register"
-            className="h-9 px-4 rounded-md bg-[#3B82F6] text-white text-sm font-semibold hover:bg-[#2563EB] transition-colors inline-flex items-center justify-center"
-          >
-            Register
-          </Link>
+          {isAuthenticated ? (
+            <Link
+              to="/dashboard"
+              className="h-9 px-4 rounded-md bg-[#3B82F6] text-white text-sm font-semibold hover:bg-[#2563EB] transition-colors inline-flex items-center justify-center gap-2"
+            >
+              <LayoutDashboard className="h-4 w-4" strokeWidth={2} />
+              Dashboard
+            </Link>
+          ) : (
+            <>
+              <Link
+                to="/login"
+                className={[
+                  "h-9 px-4 rounded-md text-sm font-semibold transition-colors inline-flex items-center justify-center border",
+                  scrolled
+                    ? "text-[#111827] border-[#E5E7EB] hover:border-[#111827]"
+                    : "text-white border-white/30 bg-white/10 hover:bg-white/20",
+                ].join(" ")}
+              >
+                Login
+              </Link>
+              <Link
+                to="/register"
+                className="h-9 px-4 rounded-md bg-[#3B82F6] text-white text-sm font-semibold hover:bg-[#2563EB] transition-colors inline-flex items-center justify-center"
+              >
+                Register
+              </Link>
+            </>
+          )}
         </div>
 
         <button
@@ -132,20 +161,33 @@ export default function Navbar() {
                 </a>
               ))}
               <div className="mt-3 pt-3 border-t border-white/10 grid grid-cols-2 gap-2.5">
-                <Link
-                  to="/login"
-                  onClick={() => setOpen(false)}
-                  className="min-h-11 rounded-md border border-white/25 text-sm font-semibold text-white hover:bg-white/10 inline-flex items-center justify-center"
-                >
-                  Login
-                </Link>
-                <Link
-                  to="/register"
-                  onClick={() => setOpen(false)}
-                  className="min-h-11 rounded-md bg-[#3B82F6] text-sm font-semibold text-white hover:bg-[#2563EB] inline-flex items-center justify-center"
-                >
-                  Register
-                </Link>
+                {isAuthenticated ? (
+                  <Link
+                    to="/dashboard"
+                    onClick={() => setOpen(false)}
+                    className="col-span-2 min-h-11 rounded-md bg-[#3B82F6] text-sm font-semibold text-white hover:bg-[#2563EB] inline-flex items-center justify-center gap-2"
+                  >
+                    <LayoutDashboard className="h-4 w-4" strokeWidth={2} />
+                    Dashboard
+                  </Link>
+                ) : (
+                  <>
+                    <Link
+                      to="/login"
+                      onClick={() => setOpen(false)}
+                      className="min-h-11 rounded-md border border-white/25 text-sm font-semibold text-white hover:bg-white/10 inline-flex items-center justify-center"
+                    >
+                      Login
+                    </Link>
+                    <Link
+                      to="/register"
+                      onClick={() => setOpen(false)}
+                      className="min-h-11 rounded-md bg-[#3B82F6] text-sm font-semibold text-white hover:bg-[#2563EB] inline-flex items-center justify-center"
+                    >
+                      Register
+                    </Link>
+                  </>
+                )}
               </div>
             </div>
           </motion.nav>
