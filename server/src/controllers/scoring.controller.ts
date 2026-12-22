@@ -18,6 +18,7 @@ import {
   broadcastBallRecorded,
   broadcastInningsUpdated,
 } from "../websocket/matchSocket.js";
+import { scheduleBallCommentary } from "../services/commentary.service.js";
 
 const startInningsSchema = z.object({
   inningsNumber: z.number().int().min(1).max(4).optional(),
@@ -166,6 +167,8 @@ export const recordMatchBall: RequestHandler = async (req, res) => {
     const result = await recordDelivery(matchId, inningsNumber, userId, parsed.data);
     if (!result.idempotentReplay && result.innings) {
       broadcastBallRecorded(matchId, result.ball, result.innings);
+      // Async non-blocking commentary generation (never delays scoring response)
+      scheduleBallCommentary(matchId, result.ball, result.innings);
     }
     res.status(result.idempotentReplay ? 200 : 201).json(result);
   } catch (err) {
