@@ -3,11 +3,13 @@ import AdminLayout from "../components/admin/AdminLayout.tsx";
 import { ADMIN_NAV_ITEMS } from "../components/admin/adminNav.ts";
 import TeamsPage from "../components/admin/teams/TeamsPage.tsx";
 import PlayersPage from "../components/admin/players/PlayersPage.tsx";
+import UsersPage from "../components/admin/users/UsersPage.tsx";
 
 export default function Admin() {
   const location = useLocation();
   const isTeamsRoute = location.pathname.startsWith("/admin/teams");
   const isPlayersRoute = location.pathname.startsWith("/admin/players");
+  const isUsersRoute = location.pathname.startsWith("/admin/users");
   const activeItem =
     ADMIN_NAV_ITEMS.find((item) =>
       item.end ? location.pathname === item.to : location.pathname.startsWith(item.to),
@@ -21,6 +23,8 @@ export default function Admin() {
           <TeamsPage />
         ) : isPlayersRoute ? (
           <PlayersPage />
+        ) : isUsersRoute ? (
+          <UsersPage currentUserId={user.id} />
         ) : (
           <section className="rounded-2xl border border-[#E2E8F0] bg-white p-6 sm:p-8">
             <div className="flex items-center gap-4">
