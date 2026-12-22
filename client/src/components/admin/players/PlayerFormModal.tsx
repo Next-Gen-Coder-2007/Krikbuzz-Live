@@ -1,4 +1,5 @@
 import { useEffect, useId, useState, type FormEvent } from "react";
+import { api } from "../../../api/client.ts";
 import { COUNTRIES, getCountryCodeByName } from "../../../data/countries.ts";
 import ImageUpload from "../../ImageUpload.tsx";
 import Modal from "../../Modal.tsx";
@@ -54,6 +55,7 @@ const DEFAULT_VALUES: PlayerFormValues = {
   height: "",
   biography: "",
   status: "active",
+  team: "",
 };
 
 function slugify(value: string): string {
@@ -82,6 +84,7 @@ function playerToFormValues(player: Player): PlayerFormValues {
     height: player.height !== undefined ? String(player.height) : "",
     biography: player.biography ?? "",
     status: player.status,
+    team: player.team?.id ?? "",
   };
 }
 
@@ -99,6 +102,25 @@ export default function PlayerFormModal({
   const [errors, setErrors] = useState<PlayerFormErrors>({});
   const [slugTouched, setSlugTouched] = useState(false);
   const [uploadingImage, setUploadingImage] = useState(false);
+  const [teamOptions, setTeamOptions] = useState<
+    { id: string; name: string; shortName: string }[]
+  >([]);
+
+  useEffect(() => {
+    if (!open) return;
+    let active = true;
+    api
+      .get<{ teams: { id: string; name: string; shortName: string }[] }>("/teams")
+      .then(({ data }) => {
+        if (active) setTeamOptions(data.teams);
+      })
+      .catch(() => {
+        if (active) setTeamOptions([]);
+      });
+    return () => {
+      active = false;
+    };
+  }, [open]);
 
   useEffect(() => {
     if (!open) return;
@@ -251,6 +273,7 @@ export default function PlayerFormModal({
       height: heightRaw ? Number(heightRaw) : null,
       biography: values.biography.trim(),
       status: values.status,
+      team: values.team || null,
     };
 
     onSave(payload, mode === "edit" ? initialPlayer?.id : undefined);
@@ -673,7 +696,29 @@ export default function PlayerFormModal({
             )}
           </div>
 
-          <div className="sm:col-span-2">
+          <div>
+            <label
+              htmlFor="player-team"
+              className="mb-1.5 block text-xs font-bold uppercase tracking-[0.08em] text-[#334155]"
+            >
+              Team <span className="font-normal text-[#94A3B8]">(optional)</span>
+            </label>
+            <select
+              id="player-team"
+              value={values.team}
+              onChange={(e) => setField("team", e.target.value)}
+              className="h-10 w-full rounded-lg border border-[#E2E8F0] bg-white px-3 text-sm font-medium text-[#111827] focus:border-[#3B82F6] focus:outline-none cursor-pointer"
+            >
+              <option value="">No team assigned</option>
+              {teamOptions.map((team) => (
+                <option key={team.id} value={team.id}>
+                  {team.name} ({team.shortName})
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div>
             <label
               htmlFor="player-status"
               className="mb-1.5 block text-xs font-bold uppercase tracking-[0.08em] text-[#334155]"

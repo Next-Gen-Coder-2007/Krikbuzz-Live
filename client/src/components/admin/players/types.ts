@@ -15,6 +15,14 @@ export type BowlingStyle =
 
 export type PlayerStatus = "active" | "inactive" | "retired" | "suspended";
 
+export interface PlayerTeamRef {
+  id: string;
+  name: string;
+  shortName: string;
+  primaryColor?: string;
+  logo?: string;
+}
+
 export interface Player {
   id: string;
   fullName: string;
@@ -33,6 +41,7 @@ export interface Player {
   height?: number;
   biography?: string;
   status: PlayerStatus;
+  team?: PlayerTeamRef;
   createdAt: string;
   updatedAt: string;
 }
@@ -54,6 +63,7 @@ export interface PlayerWritePayload {
   height: number | null;
   biography: string;
   status: PlayerStatus;
+  team: string | null;
 }
 
 export interface PlayerFormValues {
@@ -73,6 +83,7 @@ export interface PlayerFormValues {
   height: string;
   biography: string;
   status: PlayerStatus;
+  team: string;
 }
 
 export type PlayerFormErrors = Partial<Record<keyof PlayerFormValues, string>>;

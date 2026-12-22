@@ -1,5 +1,6 @@
-import { Calendar, Globe2, Link2, Pencil, Ruler, Shield } from "lucide-react";
+import { Calendar, Globe2, Link2, Pencil, Ruler, Shield, Users } from "lucide-react";
 import Modal from "../../Modal.tsx";
+import TeamLogo from "../teams/TeamLogo.tsx";
 import PlayerAvatar from "./PlayerAvatar.tsx";
 import PlayerStatusBadge from "./PlayerStatusBadge.tsx";
 import {
@@ -129,6 +130,30 @@ export default function PlayerViewModal({ player, onClose, onEdit }: PlayerViewM
               </p>
               <p className="text-sm font-bold text-[#111827] tabular-nums">
                 {player.height !== undefined ? `${player.height} cm` : "Not specified"}
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-3 border-b border-[#E2E8F0] px-5 py-3.5 sm:col-span-2 sm:px-6">
+            {player.team ? (
+              <TeamLogo
+                name={player.team.name}
+                shortName={player.team.shortName}
+                accentColor={player.team.primaryColor || "#2563EB"}
+                logoUrl={player.team.logo}
+                size="sm"
+              />
+            ) : (
+              <Users className="h-4 w-4 shrink-0 text-[#64748B]" strokeWidth={2} />
+            )}
+            <div>
+              <p className="text-[10px] font-bold uppercase tracking-[0.12em] text-[#64748B]">
+                Team
+              </p>
+              <p className="text-sm font-bold text-[#111827]">
+                {player.team
+                  ? `${player.team.name} (${player.team.shortName})`
+                  : "Unassigned"}
               </p>
             </div>
           </div>

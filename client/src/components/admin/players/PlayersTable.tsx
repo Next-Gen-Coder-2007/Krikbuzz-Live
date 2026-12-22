@@ -36,11 +36,20 @@ export default function PlayersTable({
   const [roleFilter, setRoleFilter] = useState<PlayerRole | "all">("all");
   const [genderFilter, setGenderFilter] = useState<PlayerGender | "all">("all");
   const [nationalityFilter, setNationalityFilter] = useState<string>("all");
+  const [teamFilter, setTeamFilter] = useState<string>("all");
 
   const nationalities = useMemo(() => {
     return Array.from(new Set(players.map((p) => p.nationality))).sort((a, b) =>
       a.localeCompare(b),
     );
+  }, [players]);
+
+  const teams = useMemo(() => {
+    const map = new Map<string, { id: string; name: string; shortName: string }>();
+    for (const p of players) {
+      if (p.team) map.set(p.team.id, p.team);
+    }
+    return Array.from(map.values()).sort((a, b) => a.name.localeCompare(b.name));
   }, [players]);
 
   const filteredPlayers = useMemo(() => {
@@ -50,6 +59,10 @@ export default function PlayersTable({
       if (roleFilter !== "all" && player.role !== roleFilter) return false;
       if (genderFilter !== "all" && player.gender !== genderFilter) return false;
       if (nationalityFilter !== "all" && player.nationality !== nationalityFilter) return false;
+      if (teamFilter === "unassigned" && player.team) return false;
+      if (teamFilter !== "all" && teamFilter !== "unassigned" && player.team?.id !== teamFilter) {
+        return false;
+      }
 
       if (!query) return true;
       return (
@@ -59,17 +72,20 @@ export default function PlayersTable({
         player.nationality.toLowerCase().includes(query) ||
         player.countryCode.toLowerCase().includes(query) ||
         (player.state?.toLowerCase().includes(query) ?? false) ||
-        (player.city?.toLowerCase().includes(query) ?? false)
+        (player.city?.toLowerCase().includes(query) ?? false) ||
+        (player.team?.name.toLowerCase().includes(query) ?? false) ||
+        (player.team?.shortName.toLowerCase().includes(query) ?? false)
       );
     });
-  }, [players, search, statusFilter, roleFilter, genderFilter, nationalityFilter]);
+  }, [players, search, statusFilter, roleFilter, genderFilter, nationalityFilter, teamFilter]);
 
   const hasFilters =
     search.trim() !== "" ||
     statusFilter !== "all" ||
     roleFilter !== "all" ||
     genderFilter !== "all" ||
-    nationalityFilter !== "all";
+    nationalityFilter !== "all" ||
+    teamFilter !== "all";
 
   const resetFilters = () => {
     setSearch("");
@@ -77,6 +93,7 @@ export default function PlayersTable({
     setRoleFilter("all");
     setGenderFilter("all");
     setNationalityFilter("all");
+    setTeamFilter("all");
   };
 
   return (
@@ -156,6 +173,21 @@ export default function PlayersTable({
             </select>
 
             <select
+              value={teamFilter}
+              onChange={(e) => setTeamFilter(e.target.value)}
+              aria-label="Filter by team"
+              className="h-10 rounded-lg border border-[#E2E8F0] bg-white px-3 text-sm font-medium text-[#111827] transition-colors focus:border-[#3B82F6] focus:outline-none cursor-pointer"
+            >
+              <option value="all">All Teams</option>
+              <option value="unassigned">Unassigned</option>
+              {teams.map((t) => (
+                <option key={t.id} value={t.id}>
+                  {t.name} ({t.shortName})
+                </option>
+              ))}
+            </select>
+
+            <select
               value={nationalityFilter}
               onChange={(e) => setNationalityFilter(e.target.value)}
               aria-label="Filter by nationality"
@@ -207,6 +239,9 @@ export default function PlayersTable({
                   Role
                 </th>
                 <th scope="col" className="px-4 py-3.5">
+                  Team
+                </th>
+                <th scope="col" className="px-4 py-3.5">
                   Nationality
                 </th>
                 <th scope="col" className="px-4 py-3.5">
@@ -243,6 +278,16 @@ export default function PlayersTable({
                     <span className="inline-flex items-center rounded-md border border-[#E2E8F0] bg-[#F8FAFC] px-2.5 py-1 text-xs font-bold text-[#111827] whitespace-nowrap">
                       {PLAYER_ROLE_LABELS[player.role]}
                     </span>
+                  </td>
+
+                  <td className="px-4 py-3.5">
+                    {player.team ? (
+                      <span className="inline-flex items-center rounded-md border border-[#BFDBFE] bg-[#EFF6FF] px-2 py-0.5 text-xs font-bold text-[#1D4ED8] whitespace-nowrap">
+                        {player.team.shortName}
+                      </span>
+                    ) : (
+                      <span className="text-xs text-[#94A3B8]">Unassigned</span>
+                    )}
                   </td>
 
                   <td className="px-4 py-3.5">
