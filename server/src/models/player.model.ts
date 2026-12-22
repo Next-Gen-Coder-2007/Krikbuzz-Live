@@ -1,4 +1,4 @@
-import { Schema, model, type HydratedDocument } from "mongoose";
+import { Schema, model, type HydratedDocument, type Types } from "mongoose";
 
 export const PLAYER_GENDERS = ["men", "women"] as const;
 export type PlayerGender = (typeof PLAYER_GENDERS)[number];
@@ -50,6 +50,7 @@ export interface IPlayer {
   height?: number;
   biography?: string;
   status: PlayerStatus;
+  team?: Types.ObjectId;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -151,6 +152,10 @@ const playerSchema = new Schema<IPlayer>(
       default: "active",
       required: true,
     },
+    team: {
+      type: Schema.Types.ObjectId,
+      ref: "Team",
+    },
   },
   {
     timestamps: true,
@@ -158,6 +163,7 @@ const playerSchema = new Schema<IPlayer>(
 );
 
 playerSchema.index({ status: 1, role: 1, gender: 1 });
+playerSchema.index({ team: 1, status: 1 });
 playerSchema.index({ nationality: 1 });
 playerSchema.index({ createdAt: -1 });
 

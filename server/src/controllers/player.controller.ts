@@ -10,6 +10,7 @@ import {
   Player,
   type PlayerDocument,
 } from "../models/player.model.js";
+import { Team } from "../models/team.model.js";
 
 const OPTIONAL_TEXT_FIELDS = ["state", "city", "profileImage", "biography"] as const;
 
@@ -97,6 +98,7 @@ const basePlayerFields = {
     .max(1000, "Biography must be 1000 characters or fewer.")
     .optional(),
   status: z.enum(PLAYER_STATUSES),
+  team: z.string().trim().nullable().optional(),
 };
 
 const createPlayerSchema = z.object(basePlayerFields).superRefine((data, ctx) => {
@@ -133,6 +135,7 @@ const listPlayersQuerySchema = z.object({
   role: z.enum(PLAYER_ROLES).optional(),
   gender: z.enum(PLAYER_GENDERS).optional(),
   nationality: z.string().trim().max(60).optional(),
+  team: z.string().trim().optional(),
 });
 
 function slugify(value: string): string {
@@ -152,7 +155,36 @@ function getParamId(raw: string | string[] | undefined): string | null {
   return mongoose.Types.ObjectId.isValid(raw) ? raw : null;
 }
 
+interface PopulatedTeam {
+  _id: mongoose.Types.ObjectId;
+  name: string;
+  shortName: string;
+  primaryColor?: string;
+  logo?: string;
+}
+
 function formatPlayer(player: PlayerDocument) {
+  const rawTeam = player.team as unknown as PopulatedTeam | mongoose.Types.ObjectId | undefined;
+  let teamRef:
+    | {
+        id: string;
+        name: string;
+        shortName: string;
+        primaryColor?: string;
+        logo?: string;
+      }
+    | undefined;
+
+  if (rawTeam && typeof rawTeam === "object" && "name" in rawTeam && "_id" in rawTeam) {
+    teamRef = {
+      id: rawTeam._id.toString(),
+      name: rawTeam.name,
+      shortName: rawTeam.shortName,
+      ...(rawTeam.primaryColor ? { primaryColor: rawTeam.primaryColor } : {}),
+      ...(rawTeam.logo ? { logo: rawTeam.logo } : {}),
+    };
+  }
+
   return {
     id: player._id.toString(),
     fullName: player.fullName,
@@ -171,6 +203,7 @@ function formatPlayer(player: PlayerDocument) {
     ...(player.height !== undefined ? { height: player.height } : {}),
     ...(player.biography ? { biography: player.biography } : {}),
     status: player.status,
+    ...(teamRef ? { team: teamRef } : {}),
     createdAt: player.createdAt.toISOString(),
     updatedAt: player.updatedAt.toISOString(),
   };
@@ -185,13 +218,24 @@ export const listPlayers: RequestHandler = async (req, res) => {
     return;
   }
 
-  const { search, status, role, gender, nationality } = parsed.data;
+  const { search, status, role, gender, nationality, team } = parsed.data;
   const filter: Record<string, unknown> = {};
 
   if (status) filter.status = status;
   if (role) filter.role = role;
   if (gender) filter.gender = gender;
   if (nationality) filter.nationality = nationality;
+
+  if (team) {
+    if (team === "unassigned") {
+      filter.team = { $exists: false };
+    } else if (!mongoose.Types.ObjectId.isValid(team)) {
+      res.status(400).json({ error: "Invalid team ID filter." });
+      return;
+    } else {
+      filter.team = team;
+    }
+  }
 
   if (search) {
     const regex = new RegExp(escapeRegex(search), "i");
@@ -207,7 +251,9 @@ export const listPlayers: RequestHandler = async (req, res) => {
   }
 
   try {
-    const players = await Player.find(filter).sort({ createdAt: -1 });
+    const players = await Player.find(filter)
+      .populate("team", "name shortName primaryColor logo")
+      .sort({ createdAt: -1 });
     res.status(200).json({ players: players.map(formatPlayer) });
   } catch (err) {
     console.error("List players error:", err);
@@ -223,7 +269,10 @@ export const getPlayerById: RequestHandler = async (req, res) => {
   }
 
   try {
-    const player = await Player.findById(id);
+    const player = await Player.findById(id).populate(
+      "team",
+      "name shortName primaryColor logo",
+    );
     if (!player) {
       res.status(404).json({ error: "Player not found." });
       return;
@@ -290,7 +339,21 @@ export const createPlayer: RequestHandler = async (req, res) => {
       if (value) docData[key] = value;
     }
 
+    if (data.team) {
+      if (!mongoose.Types.ObjectId.isValid(data.team)) {
+        res.status(400).json({ error: "Invalid team ID." });
+        return;
+      }
+      const teamExists = await Team.exists({ _id: data.team });
+      if (!teamExists) {
+        res.status(404).json({ error: "Selected team not found." });
+        return;
+      }
+      docData.team = data.team;
+    }
+
     const player = await Player.create(docData);
+    await player.populate("team", "name shortName primaryColor logo");
     res.status(201).json({ player: formatPlayer(player) });
   } catch (err) {
     if (typeof err === "object" && err !== null && "code" in err && err.code === 11000) {
@@ -406,14 +469,29 @@ export const updatePlayer: RequestHandler = async (req, res) => {
       }
     }
 
+    if (data.team === null || data.team === "") {
+      $unset.team = 1;
+    } else if (data.team !== undefined) {
+      if (!mongoose.Types.ObjectId.isValid(data.team)) {
+        res.status(400).json({ error: "Invalid team ID." });
+        return;
+      }
+      const teamExists = await Team.exists({ _id: data.team });
+      if (!teamExists) {
+        res.status(404).json({ error: "Selected team not found." });
+        return;
+      }
+      $set.team = data.team;
+    }
+
     const updateQuery: Record<string, unknown> = {};
     if (Object.keys($set).length > 0) updateQuery.$set = $set;
     if (Object.keys($unset).length > 0) updateQuery.$unset = $unset;
 
     const player = await Player.findByIdAndUpdate(id, updateQuery, {
-      new: true,
+      returnDocument: "after",
       runValidators: true,
-    });
+    }).populate("team", "name shortName primaryColor logo");
 
     if (!player) {
       res.status(404).json({ error: "Player not found." });
