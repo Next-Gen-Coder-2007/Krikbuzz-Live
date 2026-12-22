@@ -11,9 +11,10 @@ const controlSchema = z.object({
   intervalMs: z
     .number()
     .int("intervalMs must be a whole number.")
-    .min(500, "Interval must be at least 500 ms.")
-    .max(3000, "Interval must be 3000 ms or less.")
+    .min(2000, "Interval must be at least 2000 ms (2 seconds).")
+    .max(10000, "Interval must be 10000 ms (10 seconds) or less.")
     .optional(),
+  matchId: z.string().trim().min(1).optional(),
 });
 
 export const getSimulatorStatus: RequestHandler = (_req, res) => {
@@ -36,7 +37,11 @@ export const startSimulator: RequestHandler = async (req, res) => {
   }
 
   try {
-    const status = await startDemoSimulator(userId, parsed.data.intervalMs);
+    const status = await startDemoSimulator(
+      userId,
+      parsed.data.intervalMs,
+      parsed.data.matchId,
+    );
     res.status(200).json(status);
   } catch (err) {
     const message = err instanceof Error ? err.message : "Failed to start simulator.";
