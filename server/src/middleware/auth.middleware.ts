@@ -1,5 +1,6 @@
 import type { CookieOptions, RequestHandler, Response } from "express";
 import jwt, { type JwtPayload } from "jsonwebtoken";
+import { User } from "../models/user.model.js";
 
 export const AUTH_COOKIE_NAME = "token";
 const COOKIE_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
@@ -69,5 +70,30 @@ export const requireAuth: RequestHandler = (req, res, next) => {
     next();
   } catch {
     res.status(401).json({ error: "Invalid or expired token." });
+  }
+};
+
+export const requireAdmin: RequestHandler = async (_req, res, next) => {
+  const user = res.locals.user as { id: string; role: "fan" | "admin" } | undefined;
+  if (!user) {
+    res.status(401).json({ error: "Authentication required." });
+    return;
+  }
+
+  try {
+    const dbUser = await User.findById(user.id).select("role").lean();
+    if (!dbUser) {
+      res.status(401).json({ error: "Authentication required." });
+      return;
+    }
+    if (dbUser.role !== "admin") {
+      res.status(403).json({ error: "Admin access required." });
+      return;
+    }
+    res.locals.user = { id: user.id, role: dbUser.role };
+    next();
+  } catch (err) {
+    console.error("Admin check error:", err);
+    res.status(500).json({ error: "Failed to verify admin access." });
   }
 };
