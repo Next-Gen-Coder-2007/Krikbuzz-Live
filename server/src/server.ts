@@ -15,18 +15,27 @@ import uploadRoutes from "./routes/upload.routes.js";
 import userRoutes from "./routes/user.routes.js";
 import matchRoutes from "./routes/match.routes.js";
 import scoringRoutes from "./routes/scoring.routes.js";
+import commentaryRoutes from "./routes/commentary.routes.js";
+import moderationRoutes from "./routes/moderation.routes.js";
+import settingsRoutes from "./routes/settings.routes.js";
 import simulatorRoutes from "./routes/simulator.routes.js";
 import { attachMatchWebSocket } from "./websocket/matchSocket.js";
 import { stopDemoSimulator } from "./services/demoSimulator.service.js";
+import { loadEnv } from "./config/env.js";
+import {
+  apiRateLimiter,
+  errorHandler,
+  sanitizeRequest,
+} from "./middleware/security.middleware.js";
 
 dotenv.config();
+const env = loadEnv();
 
 const app = express();
-const PORT = process.env.PORT || 5000;
-const MONGODB_URI = process.env.MONGODB_URI;
-const allowedOrigins = process.env.CORS_ORIGIN
-  ? process.env.CORS_ORIGIN.split(",").map((origin) => origin.trim()).filter(Boolean)
-  : ["http://localhost:5173"];
+app.disable("x-powered-by");
+if (env.isProduction) {
+  app.set("trust proxy", 1);
+}
 
 app.use(
   helmet({
@@ -35,13 +44,15 @@ app.use(
 );
 app.use(
   cors({
-    origin: allowedOrigins,
+    origin: env.corsOrigins,
     credentials: true,
   }),
 );
 app.use(cookieParser());
 app.use(bodyParser.json({ limit: "1mb" }));
 app.use(bodyParser.urlencoded({ extended: true, limit: "1mb" }));
+app.use(sanitizeRequest);
+app.use("/api", apiRateLimiter);
 
 app.get("/", (_req, res) => {
   res.send("Krikbuzz Live Backend is running!");
@@ -56,10 +67,15 @@ app.use("/api/uploads", uploadRoutes);
 app.use("/api/users", userRoutes);
 app.use("/api/matches", matchRoutes);
 app.use("/api/matches", scoringRoutes);
+app.use("/api/matches", commentaryRoutes);
+app.use("/api/moderation", moderationRoutes);
+app.use("/api/settings", settingsRoutes);
 app.use("/api/simulator", simulatorRoutes);
 
+app.use(errorHandler);
+
 const httpServer = createServer(app);
-attachMatchWebSocket(httpServer);
+attachMatchWebSocket(httpServer, env.corsOrigins);
 
 const shutdown = () => {
   stopDemoSimulator();
@@ -71,15 +87,15 @@ process.on("SIGINT", shutdown);
 process.on("SIGTERM", shutdown);
 
 mongoose
-  .connect(MONGODB_URI!, {
+  .connect(env.mongodbUri, {
     minPoolSize: 2,
-    serverSelectionTimeoutMS: 10000,
+    serverSelectionTimeoutMS: 30000,
     socketTimeoutMS: 45000,
   })
   .then(() => {
     console.log("Connected to MongoDB");
-    httpServer.listen(PORT, () => {
-      console.log(`Server is running on port ${PORT}`);
+    httpServer.listen(env.port, () => {
+      console.log(`Server is running on port ${env.port} (${env.nodeEnv})`);
     });
   })
   .catch((error) => {
