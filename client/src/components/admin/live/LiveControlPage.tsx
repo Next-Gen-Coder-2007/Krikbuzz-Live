@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Flag, Play, Radio, RefreshCw, Repeat2, Wifi, WifiOff } from "lucide-react";
 import { api, getApiErrorMessage } from "../../../api/client.ts";
 import { useMessage } from "../../../context/MessageContext.tsx";
@@ -16,6 +16,10 @@ import {
   type LiveInnings,
   type MatchScorecard,
 } from "./types.ts";
+import {
+  applyBallToScorecard,
+  applyInningsUpdateToScorecard,
+} from "./scorecardUpdater.ts";
 import { useMatchWebSocket } from "./useMatchWebSocket.ts";
 
 export default function LiveControlPage() {
@@ -35,7 +39,11 @@ export default function LiveControlPage() {
   const [startModalOpen, setStartModalOpen] = useState(false);
   const [changePlayerKind, setChangePlayerKind] = useState<"batter" | "bowler" | null>(null);
   const [changingPlayer, setChangingPlayer] = useState(false);
+  const activeMatchIdRef = useRef<string | null>(null);
+  const playerLookupRef = useRef<(id: string) => string>(() => "Unknown");
   const { showError, showSuccess } = useMessage();
+
+  activeMatchIdRef.current = selectedMatchId;
 
   const fetchMatches = useCallback(async () => {
     setLoadingMatches(true);
@@ -77,27 +85,24 @@ export default function LiveControlPage() {
         api.get<{ balls: LiveBall[] }>(`/matches/${matchId}/balls?limit=30&order=desc`),
         api.get<MatchScorecard>(`/matches/${matchId}/scorecard`),
       ]);
+      // Guard against stale responses after switching matches
+      if (activeMatchIdRef.current !== matchId) return null;
+
       setInningsList(scRes.data.innings);
       setRecentBalls(ballsRes.data.balls);
       setScorecard(scRes.data);
-      const maxSeq = ballsRes.data.balls.reduce((m, b) => Math.max(m, b.sequence), 0);
-      return maxSeq;
+      return ballsRes.data.balls.map((b) => b.sequence);
     } catch (err) {
-      showError(getApiErrorMessage(err, "Failed to load match state."));
-      return 0;
+      if (activeMatchIdRef.current === matchId) {
+        showError(getApiErrorMessage(err, "Failed to load match state."));
+      }
+      return null;
     } finally {
-      setLoadingState(false);
+      if (activeMatchIdRef.current === matchId) {
+        setLoadingState(false);
+      }
     }
   }, [showError]);
-
-  const refreshScorecard = useCallback(async (matchId: string) => {
-    try {
-      const { data } = await api.get<MatchScorecard>(`/matches/${matchId}/scorecard`);
-      setScorecard(data);
-    } catch {
-      // Non-blocking refresh
-    }
-  }, []);
 
   const handleWsBall = useCallback(
     (ball: LiveBall, updatedInnings?: LiveInnings) => {
@@ -114,11 +119,13 @@ export default function LiveControlPage() {
           return next;
         });
       }
-      if (selectedMatchId) {
-        void refreshScorecard(selectedMatchId);
-      }
+      setScorecard((prev) =>
+        applyBallToScorecard(prev, ball, updatedInnings, (id) =>
+          playerLookupRef.current(id),
+        ),
+      );
     },
-    [selectedMatchId, refreshScorecard],
+    [],
   );
 
   const handleWsInningsUpdate = useCallback((innings: LiveInnings) => {
@@ -129,21 +136,39 @@ export default function LiveControlPage() {
       next[idx] = innings;
       return next;
     });
+    setScorecard((prev) => applyInningsUpdateToScorecard(prev, innings));
   }, []);
 
-  const { status: wsStatus, setLastSequence } = useMatchWebSocket({
+  const { status: wsStatus, markSequencesSeen } = useMatchWebSocket({
     matchId: selectedMatchId,
     onBall: handleWsBall,
     onInningsUpdate: handleWsInningsUpdate,
     onSnapshot: (innings) => {
       if (innings.length > 0) setInningsList(innings);
     },
+    onReset: () => {
+      setInningsList([]);
+      setRecentBalls([]);
+      setScorecard((prev) => (prev ? { ...prev, innings: [] } : null));
+    },
+    onResyncRequired: () => {
+      if (activeMatchIdRef.current) {
+        void refreshMatchData(activeMatchIdRef.current).then((seqs) => {
+          if (seqs && seqs.length > 0) markSequencesSeen(seqs);
+        });
+      }
+    },
   });
 
   useEffect(() => {
+    setInningsList([]);
+    setRecentBalls([]);
+    setScorecard(null);
     if (!selectedMatchId) return;
-    void refreshMatchData(selectedMatchId).then((maxSeq) => setLastSequence(maxSeq));
-  }, [selectedMatchId, refreshMatchData]);
+    void refreshMatchData(selectedMatchId).then((seqs) => {
+      if (seqs && seqs.length > 0) markSequencesSeen(seqs);
+    });
+  }, [selectedMatchId, refreshMatchData, markSequencesSeen]);
 
   // Load batting & bowling squads for active innings
   useEffect(() => {
@@ -190,16 +215,18 @@ export default function LiveControlPage() {
     [battingSquad, bowlingSquad],
   );
 
+  playerLookupRef.current = (id: string) => playerName(id);
+
+  // Single authoritative delivery path: POST confirms commit & errors only;
+  // the WebSocket broadcast updates recent balls, innings, and scorecard once.
   const handleBallSubmit = async (payload: BallSubmitPayload) => {
     if (!selectedMatchId || !activeInnings) return;
     setSubmittingBall(true);
     try {
-      const { data } = await api.post<{ ball: LiveBall; innings: LiveInnings }>(
+      await api.post<{ ball: LiveBall; innings: LiveInnings }>(
         `/matches/${selectedMatchId}/innings/${activeInnings.inningsNumber}/balls`,
         payload,
       );
-      setLastSequence(data.ball.sequence);
-      handleWsBall(data.ball, data.innings);
     } catch (err) {
       showError(getApiErrorMessage(err, "Failed to record delivery."));
     } finally {
@@ -539,7 +566,6 @@ export default function LiveControlPage() {
           setMatches((prev) =>
             prev.map((m) => (m.id === inn.matchId ? { ...m, status: "live" } : m)),
           );
-          if (selectedMatchId) void refreshScorecard(selectedMatchId);
         }}
       />
 

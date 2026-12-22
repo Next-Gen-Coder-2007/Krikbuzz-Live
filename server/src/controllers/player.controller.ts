@@ -8,7 +8,7 @@ import {
   PLAYER_ROLES,
   PLAYER_STATUSES,
   Player,
-  type PlayerDocument,
+  type IPlayer,
 } from "../models/player.model.js";
 import { Team } from "../models/team.model.js";
 
@@ -163,7 +163,7 @@ interface PopulatedTeam {
   logo?: string;
 }
 
-function formatPlayer(player: PlayerDocument) {
+function formatPlayer(player: IPlayer & { _id: mongoose.Types.ObjectId }) {
   const rawTeam = player.team as unknown as PopulatedTeam | mongoose.Types.ObjectId | undefined;
   let teamRef:
     | {
@@ -253,7 +253,8 @@ export const listPlayers: RequestHandler = async (req, res) => {
   try {
     const players = await Player.find(filter)
       .populate("team", "name shortName primaryColor logo")
-      .sort({ createdAt: -1 });
+      .sort({ createdAt: -1 })
+      .lean();
     res.status(200).json({ players: players.map(formatPlayer) });
   } catch (err) {
     console.error("List players error:", err);
@@ -269,10 +270,9 @@ export const getPlayerById: RequestHandler = async (req, res) => {
   }
 
   try {
-    const player = await Player.findById(id).populate(
-      "team",
-      "name shortName primaryColor logo",
-    );
+    const player = await Player.findById(id)
+      .populate("team", "name shortName primaryColor logo")
+      .lean();
     if (!player) {
       res.status(404).json({ error: "Player not found." });
       return;

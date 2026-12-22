@@ -153,6 +153,16 @@ export function getDefaultMaxOversForFormat(format: "T20" | "ODI" | "TEST"): num
   return null;
 }
 
+export function getMaxOversPerBowler(
+  format: "T20" | "ODI" | "TEST",
+  maxOvers: number | null,
+): number | null {
+  if (format === "TEST" || maxOvers === null) return null;
+  if (format === "T20") return maxOvers <= 20 ? Math.max(1, Math.ceil(maxOvers / 5)) : 4;
+  if (format === "ODI") return maxOvers <= 50 ? Math.max(1, Math.ceil(maxOvers / 5)) : 10;
+  return Math.max(1, Math.ceil(maxOvers / 5));
+}
+
 export function computeDeliveryOutcome(
   state: ScoringStateSnapshot,
   input: DeliveryInput,

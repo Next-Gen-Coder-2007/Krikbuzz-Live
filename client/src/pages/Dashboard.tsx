@@ -19,6 +19,10 @@ import {
   type LiveInnings,
   type MatchScorecard,
 } from "../components/admin/live/types.ts";
+import {
+  applyBallToScorecard,
+  applyInningsUpdateToScorecard,
+} from "../components/admin/live/scorecardUpdater.ts";
 import { useMatchWebSocket } from "../components/admin/live/useMatchWebSocket.ts";
 import MatchStatusBadge, {
   MatchFormatBadge,
@@ -71,8 +75,12 @@ export default function Dashboard() {
   const [loadingMatchState, setLoadingMatchState] = useState(false);
 
   const warnedRef = useRef(false);
+  const activeMatchIdRef = useRef<string | null>(null);
+  const playerLookupRef = useRef<(id: string) => string>(() => "Unknown");
   const navigate = useNavigate();
   const { showError, showSuccess, showWarning } = useMessage();
+
+  activeMatchIdRef.current = selectedMatchId;
 
   // Verify auth session
   useEffect(() => {
@@ -126,15 +134,6 @@ export default function Dashboard() {
     }
   }, [user, fetchMatches]);
 
-  const refreshScorecard = useCallback(async (matchId: string) => {
-    try {
-      const { data } = await api.get<MatchScorecard>(`/matches/${matchId}/scorecard`);
-      setScorecard(data);
-    } catch {
-      // Non-blocking refresh
-    }
-  }, []);
-
   const fetchMatchState = useCallback(
     async (matchId: string) => {
       setLoadingMatchState(true);
@@ -143,6 +142,9 @@ export default function Dashboard() {
           api.get<{ balls: LiveBall[] }>(`/matches/${matchId}/balls?limit=30&order=desc`),
           api.get<MatchScorecard>(`/matches/${matchId}/scorecard`),
         ]);
+        // Drop stale responses if user switched to another match
+        if (activeMatchIdRef.current !== matchId) return null;
+
         setInningsList(scRes.data.innings);
         setRecentBalls(ballsRes.data.balls);
         setScorecard(scRes.data);
@@ -153,12 +155,16 @@ export default function Dashboard() {
           null;
         setSelectedInningsNumber(active?.inningsNumber ?? null);
 
-        return ballsRes.data.balls.reduce((m, b) => Math.max(m, b.sequence), 0);
+        return ballsRes.data.balls.map((b) => b.sequence);
       } catch (err) {
-        showError(getApiErrorMessage(err, "Failed to load match score."));
-        return 0;
+        if (activeMatchIdRef.current === matchId) {
+          showError(getApiErrorMessage(err, "Failed to load match score."));
+        }
+        return null;
       } finally {
-        setLoadingMatchState(false);
+        if (activeMatchIdRef.current === matchId) {
+          setLoadingMatchState(false);
+        }
       }
     },
     [showError],
@@ -185,11 +191,13 @@ export default function Dashboard() {
         );
       }
 
-      if (selectedMatchId) {
-        void refreshScorecard(selectedMatchId);
-      }
+      setScorecard((prev) =>
+        applyBallToScorecard(prev, ball, updatedInnings, (id) =>
+          playerLookupRef.current(id),
+        ),
+      );
     },
-    [selectedMatchId, refreshScorecard],
+    [],
   );
 
   const handleWsInningsUpdate = useCallback((innings: LiveInnings) => {
@@ -200,6 +208,7 @@ export default function Dashboard() {
       next[idx] = innings;
       return next;
     });
+    setScorecard((prev) => applyInningsUpdateToScorecard(prev, innings));
     if (innings.status === "in_progress") {
       setSelectedInningsNumber(innings.inningsNumber);
     }
@@ -212,19 +221,38 @@ export default function Dashboard() {
     );
   }, []);
 
-  const { status: wsStatus, setLastSequence } = useMatchWebSocket({
+  const { status: wsStatus, markSequencesSeen } = useMatchWebSocket({
     matchId: selectedMatchId,
     onBall: handleWsBall,
     onInningsUpdate: handleWsInningsUpdate,
     onSnapshot: (innings) => {
       if (innings.length > 0) setInningsList(innings);
     },
+    onReset: () => {
+      setInningsList([]);
+      setRecentBalls([]);
+      setScorecard((prev) => (prev ? { ...prev, innings: [] } : null));
+    },
+    onResyncRequired: () => {
+      if (activeMatchIdRef.current) {
+        void fetchMatchState(activeMatchIdRef.current).then((seqs) => {
+          if (seqs && seqs.length > 0) markSequencesSeen(seqs);
+        });
+      }
+    },
   });
 
   useEffect(() => {
+    setInningsList([]);
+    setRecentBalls([]);
+    setScorecard(null);
+    setSelectedInningsNumber(null);
+
     if (!selectedMatchId) return;
-    void fetchMatchState(selectedMatchId).then((maxSeq) => setLastSequence(maxSeq));
-  }, [selectedMatchId, fetchMatchState]);
+    void fetchMatchState(selectedMatchId).then((seqs) => {
+      if (seqs && seqs.length > 0) markSequencesSeen(seqs);
+    });
+  }, [selectedMatchId, fetchMatchState, markSequencesSeen]);
 
   const handleLogout = async () => {
     setLoggingOut(true);
@@ -288,6 +316,8 @@ export default function Dashboard() {
     },
     [selectedMatch, currentScorecardInnings],
   );
+
+  playerLookupRef.current = (id: string) => playerName(id);
 
   const liveCount = matches.filter((m) => m.status === "live").length;
 

@@ -1,13 +1,17 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { LiveBall, LiveInnings } from "./types.ts";
 
 export type WsStatus = "disconnected" | "connecting" | "connected" | "reconnecting";
+
+const MAX_SEEN_SEQUENCES = 1000;
 
 interface UseMatchWebSocketOptions {
   matchId: string | null;
   onBall: (ball: LiveBall, innings?: LiveInnings, isReplay?: boolean) => void;
   onInningsUpdate: (innings: LiveInnings) => void;
-  onSnapshot?: (innings: LiveInnings[], lastSequence: number) => void;
+  onSnapshot?: (innings: LiveInnings[], lastSequence: number, cycleId?: string) => void;
+  onReset?: (cycleId: string) => void;
+  onResyncRequired?: (latestSequence: number) => void;
 }
 
 function getWsBaseUrl(): string {
@@ -21,22 +25,48 @@ function getWsBaseUrl(): string {
   }
 }
 
+function addBoundedSeq(set: Set<number>, seq: number): void {
+  set.add(seq);
+  if (set.size > MAX_SEEN_SEQUENCES) {
+    const oldest = set.values().next().value;
+    if (oldest !== undefined) set.delete(oldest);
+  }
+}
+
 export function useMatchWebSocket({
   matchId,
   onBall,
   onInningsUpdate,
   onSnapshot,
+  onReset,
+  onResyncRequired,
 }: UseMatchWebSocketOptions) {
   const [status, setStatus] = useState<WsStatus>("disconnected");
+  const activeMatchIdRef = useRef<string | null>(matchId);
+  const cycleIdRef = useRef<string | null>(null);
   const lastSeqRef = useRef<number>(0);
   const seenSeqRef = useRef<Set<number>>(new Set());
   const retryCountRef = useRef<number>(0);
-  const callbacksRef = useRef({ onBall, onInningsUpdate, onSnapshot });
+  const callbacksRef = useRef({
+    onBall,
+    onInningsUpdate,
+    onSnapshot,
+    onReset,
+    onResyncRequired,
+  });
 
-  callbacksRef.current = { onBall, onInningsUpdate, onSnapshot };
+  callbacksRef.current = {
+    onBall,
+    onInningsUpdate,
+    onSnapshot,
+    onReset,
+    onResyncRequired,
+  };
+  activeMatchIdRef.current = matchId;
 
   useEffect(() => {
     lastSeqRef.current = 0;
+    cycleIdRef.current = null;
     seenSeqRef.current = new Set();
     retryCountRef.current = 0;
 
@@ -45,54 +75,98 @@ export function useMatchWebSocket({
       return;
     }
 
+    const subscribedMatchId = matchId;
     let disposed = false;
-    let socket: WebSocket | null = null;
+    let activeSocket: WebSocket | null = null;
     let reconnectTimer: number | null = null;
 
+    const handleCycleChange = (incomingCycleId?: string) => {
+      if (!incomingCycleId) return;
+      if (cycleIdRef.current !== null && cycleIdRef.current !== incomingCycleId) {
+        seenSeqRef.current = new Set();
+        lastSeqRef.current = 0;
+        callbacksRef.current.onReset?.(incomingCycleId);
+      }
+      cycleIdRef.current = incomingCycleId;
+    };
+
     const connect = () => {
-      if (disposed) return;
+      if (disposed || activeMatchIdRef.current !== subscribedMatchId) return;
 
       const since = lastSeqRef.current;
-      const url = `${getWsBaseUrl()}?matchId=${encodeURIComponent(matchId)}&since=${since}`;
+      const url = `${getWsBaseUrl()}?matchId=${encodeURIComponent(subscribedMatchId)}&since=${since}`;
       setStatus(retryCountRef.current > 0 ? "reconnecting" : "connecting");
 
-      socket = new WebSocket(url);
+      const socket = new WebSocket(url);
+      activeSocket = socket;
 
       socket.onopen = () => {
-        if (disposed) return;
+        if (disposed || socket !== activeSocket) return;
         retryCountRef.current = 0;
         setStatus("connected");
       };
 
       socket.onmessage = (event) => {
-        if (disposed) return;
+        if (
+          disposed ||
+          socket !== activeSocket ||
+          activeMatchIdRef.current !== subscribedMatchId
+        ) {
+          return;
+        }
         try {
           const data = JSON.parse(event.data as string) as {
             type: string;
+            matchId?: string;
+            cycleId?: string;
             sequence?: number;
             lastSequence?: number;
+            latestSequence?: number;
             ball?: LiveBall;
             innings?: LiveInnings | LiveInnings[];
           };
+
+          if (data.matchId && data.matchId !== subscribedMatchId) return;
+
+          if (data.type === "reset" && data.cycleId) {
+            seenSeqRef.current = new Set();
+            lastSeqRef.current = 0;
+            cycleIdRef.current = data.cycleId;
+            callbacksRef.current.onReset?.(data.cycleId);
+            return;
+          }
+
+          if (data.type === "resync_required") {
+            seenSeqRef.current = new Set();
+            lastSeqRef.current = 0;
+            callbacksRef.current.onResyncRequired?.(data.latestSequence ?? 0);
+            return;
+          }
+
+          handleCycleChange(data.cycleId);
 
           if (data.type === "snapshot") {
             if (typeof data.lastSequence === "number" && data.lastSequence > lastSeqRef.current) {
               lastSeqRef.current = data.lastSequence;
             }
             if (Array.isArray(data.innings)) {
-              callbacksRef.current.onSnapshot?.(data.innings, data.lastSequence ?? 0);
+              callbacksRef.current.onSnapshot?.(
+                data.innings,
+                data.lastSequence ?? 0,
+                data.cycleId,
+              );
             }
           } else if (data.type === "replay_ball" && data.ball) {
             const seq = data.ball.sequence;
             if (!seenSeqRef.current.has(seq)) {
-              seenSeqRef.current.add(seq);
+              addBoundedSeq(seenSeqRef.current, seq);
               if (seq > lastSeqRef.current) lastSeqRef.current = seq;
               callbacksRef.current.onBall(data.ball, undefined, true);
             }
           } else if (data.type === "ball" && data.ball) {
             const seq = data.ball.sequence;
             if (!seenSeqRef.current.has(seq)) {
-              seenSeqRef.current.add(seq);
+              addBoundedSeq(seenSeqRef.current, seq);
               if (seq > lastSeqRef.current) lastSeqRef.current = seq;
               callbacksRef.current.onBall(
                 data.ball,
@@ -100,7 +174,11 @@ export function useMatchWebSocket({
                 false,
               );
             }
-          } else if (data.type === "innings_update" && data.innings && !Array.isArray(data.innings)) {
+          } else if (
+            data.type === "innings_update" &&
+            data.innings &&
+            !Array.isArray(data.innings)
+          ) {
             callbacksRef.current.onInningsUpdate(data.innings);
           }
         } catch {
@@ -109,7 +187,7 @@ export function useMatchWebSocket({
       };
 
       socket.onclose = () => {
-        if (disposed) return;
+        if (disposed || socket !== activeSocket) return;
         const delay = Math.min(8000, 1000 * 2 ** retryCountRef.current);
         retryCountRef.current += 1;
         setStatus("reconnecting");
@@ -117,7 +195,7 @@ export function useMatchWebSocket({
       };
 
       socket.onerror = () => {
-        socket?.close();
+        socket.close();
       };
     };
 
@@ -126,16 +204,33 @@ export function useMatchWebSocket({
     return () => {
       disposed = true;
       if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
-      socket?.close();
+      if (activeSocket) {
+        activeSocket.close();
+        activeSocket = null;
+      }
       setStatus("disconnected");
     };
   }, [matchId]);
 
-  const setLastSequence = (seq: number) => {
+  const setLastSequence = useCallback((seq: number) => {
     if (seq > lastSeqRef.current) {
       lastSeqRef.current = seq;
     }
-  };
+  }, []);
 
-  return { status, setLastSequence };
+  const markSequencesSeen = useCallback((seqs: number[]) => {
+    for (const seq of seqs) {
+      addBoundedSeq(seenSeqRef.current, seq);
+      if (seq > lastSeqRef.current) {
+        lastSeqRef.current = seq;
+      }
+    }
+  }, []);
+
+  const resetSeenSequences = useCallback(() => {
+    seenSeqRef.current = new Set();
+    lastSeqRef.current = 0;
+  }, []);
+
+  return { status, setLastSequence, markSequencesSeen, resetSeenSequences };
 }

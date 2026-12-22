@@ -14,6 +14,7 @@ import {
   computeDeliveryOutcome,
   formatOvers,
   getDefaultMaxOversForFormat,
+  getMaxOversPerBowler,
   ScoringRuleError,
   type DeliveryInput,
 } from "./scoring.engine.js";
@@ -174,7 +175,8 @@ export async function startInnings(matchId: string, input: StartInningsInput) {
   }
 
   const maxAllowed = match.format === "TEST" ? 4 : 2;
-  const inningsNumber = input.inningsNumber ?? existingInnings.length + 1;
+  const expectedNextNumber = existingInnings.length + 1;
+  const inningsNumber = input.inningsNumber ?? expectedNextNumber;
   if (inningsNumber < 1 || inningsNumber > maxAllowed) {
     throw new ScoringRuleError(
       `Invalid innings number ${inningsNumber} for ${match.format} match (max ${maxAllowed}).`,
@@ -184,8 +186,25 @@ export async function startInnings(matchId: string, input: StartInningsInput) {
   if (existingInnings.some((inn) => inn.inningsNumber === inningsNumber)) {
     throw new ScoringRuleError(`Innings ${inningsNumber} already exists for this match.`, 409);
   }
+  if (inningsNumber !== expectedNextNumber) {
+    throw new ScoringRuleError(
+      `Cannot start Innings ${inningsNumber} before Innings ${expectedNextNumber} is completed.`,
+      400,
+    );
+  }
 
-  // Default maxOvers by format, and auto-calculate target for limited-overs chase
+  // Enforce team alternation across innings (no back-to-back innings by same team in limited overs)
+  if (existingInnings.length > 0 && match.format !== "TEST") {
+    const prev = existingInnings[existingInnings.length - 1]!;
+    if (prev.battingTeam.toString() === input.battingTeam) {
+      throw new ScoringRuleError(
+        "Batting and bowling teams must alternate between innings.",
+        400,
+      );
+    }
+  }
+
+  // Default maxOvers by format, and auto-calculate target for limited-overs chase & TEST 4th innings
   const maxOvers =
     input.maxOvers !== undefined ? input.maxOvers : getDefaultMaxOversForFormat(match.format);
   let target: number | null = input.target ?? null;
@@ -195,12 +214,29 @@ export async function startInnings(matchId: string, input: StartInningsInput) {
     if (first) {
       target = first.totalRuns + 1;
     }
+  } else if (target === null && match.format === "TEST" && inningsNumber === 4) {
+    const battingTeamRuns = existingInnings
+      .filter((inn) => inn.battingTeam.toString() === input.battingTeam)
+      .reduce((sum, inn) => sum + inn.totalRuns, 0);
+    const bowlingTeamRuns = existingInnings
+      .filter((inn) => inn.battingTeam.toString() === input.bowlingTeam)
+      .reduce((sum, inn) => sum + inn.totalRuns, 0);
+    if (bowlingTeamRuns >= battingTeamRuns) {
+      target = bowlingTeamRuns - battingTeamRuns + 1;
+    }
   }
 
   const session = await mongoose.startSession();
   try {
     let createdDoc: InningsDocument | null = null;
     await session.withTransaction(async () => {
+      // Carry forward match-wide latest sequence so new innings never starts at stale 0
+      const latestMatchBall = await Ball.findOne({ matchId: matchObjectId })
+        .sort({ sequence: -1 })
+        .select("sequence")
+        .session(session)
+        .lean();
+
       const [created] = await Innings.create(
         [
           {
@@ -214,6 +250,7 @@ export async function startInnings(matchId: string, input: StartInningsInput) {
             currentStriker: toObjectId(input.striker, "striker"),
             currentNonStriker: toObjectId(input.nonStriker, "nonStriker"),
             currentBowler: toObjectId(input.bowler, "bowler"),
+            lastBallSequence: latestMatchBall?.sequence ?? 0,
           },
         ],
         { session },
@@ -230,6 +267,14 @@ export async function startInnings(matchId: string, input: StartInningsInput) {
     });
 
     return formatInnings(createdDoc!);
+  } catch (err) {
+    if (typeof err === "object" && err !== null && "code" in err && err.code === 11000) {
+      throw new ScoringRuleError(
+        `Innings ${inningsNumber} already exists for this match.`,
+        409,
+      );
+    }
+    throw err;
   } finally {
     await session.endSession();
   }
@@ -431,11 +476,12 @@ export async function recordDelivery(
         );
       }
 
-      // Mark match completed when chase ends or final limited-overs innings finishes
+      // Mark match completed when chase ends or final innings finishes
       if (
         outcome.inningsCompleted &&
         (outcome.endReason === "target_reached" ||
-          (match.format !== "TEST" && inningsNumber >= 2))
+          (match.format !== "TEST" && inningsNumber >= 2) ||
+          (match.format === "TEST" && inningsNumber >= 4))
       ) {
         await Match.updateOne(
           { _id: matchObjectId },
@@ -504,16 +550,27 @@ export async function setNextBatter(
   }
 
   const playerObjId = new mongoose.Types.ObjectId(playerId);
+  const updateSet: Record<string, unknown> = { needsNewBatter: false };
   if (!innings.currentStriker) {
-    innings.currentStriker = playerObjId;
+    updateSet.currentStriker = playerObjId;
   } else {
-    innings.currentNonStriker = playerObjId;
+    updateSet.currentNonStriker = playerObjId;
   }
-  innings.needsNewBatter = false;
-  innings.version += 1;
-  await innings.save();
 
-  return formatInnings(innings);
+  const updated = await Innings.findOneAndUpdate(
+    { _id: innings._id, version: innings.version },
+    { $set: updateSet, $inc: { version: 1 } },
+    { returnDocument: "after", runValidators: true },
+  );
+
+  if (!updated) {
+    throw new ScoringRuleError(
+      "Concurrent batter update conflict. Please refresh and retry.",
+      409,
+    );
+  }
+
+  return formatInnings(updated);
 }
 
 export async function setNextBowler(
@@ -544,12 +601,42 @@ export async function setNextBowler(
     throw new ScoringRuleError("The same bowler cannot bowl consecutive overs.", 400);
   }
 
-  innings.currentBowler = new mongoose.Types.ObjectId(playerId);
-  innings.needsNewBowler = false;
-  innings.version += 1;
-  await innings.save();
+  // Enforce centralized format-specific bowling quota (e.g. T20 max 4 ov, ODI max 10 ov)
+  const maxOversPerBowler = getMaxOversPerBowler(match.format, innings.maxOvers);
+  if (maxOversPerBowler !== null) {
+    const bowlerLegalBalls = await Ball.countDocuments({
+      inningsId: innings._id,
+      bowler: new mongoose.Types.ObjectId(playerId),
+      isLegalDelivery: true,
+    });
+    if (bowlerLegalBalls >= maxOversPerBowler * 6) {
+      throw new ScoringRuleError(
+        `Bowler has reached the maximum quota of ${maxOversPerBowler} overs for this match.`,
+        400,
+      );
+    }
+  }
 
-  return formatInnings(innings);
+  const updated = await Innings.findOneAndUpdate(
+    { _id: innings._id, version: innings.version },
+    {
+      $set: {
+        currentBowler: new mongoose.Types.ObjectId(playerId),
+        needsNewBowler: false,
+      },
+      $inc: { version: 1 },
+    },
+    { returnDocument: "after", runValidators: true },
+  );
+
+  if (!updated) {
+    throw new ScoringRuleError(
+      "Concurrent bowler update conflict. Please refresh and retry.",
+      409,
+    );
+  }
+
+  return formatInnings(updated);
 }
 
 export async function completeInnings(
@@ -558,20 +645,60 @@ export async function completeInnings(
   reason: InningsEndReason = "manual",
 ) {
   const matchObjectId = toObjectId(matchId, "match");
-  const innings = await Innings.findOne({ matchId: matchObjectId, inningsNumber });
-  if (!innings) throw new ScoringRuleError(`Innings ${inningsNumber} not found.`, 404);
-  if (innings.status === "completed") {
-    throw new ScoringRuleError(`Innings ${inningsNumber} is already completed.`, 400);
+  const session = await mongoose.startSession();
+  try {
+    let resultDoc: InningsDocument | null = null;
+    await session.withTransaction(async () => {
+      const [match, innings] = await Promise.all([
+        Match.findById(matchObjectId).session(session).lean(),
+        Innings.findOne({ matchId: matchObjectId, inningsNumber }).session(session),
+      ]);
+
+      if (!match) throw new ScoringRuleError("Match not found.", 404);
+      if (!innings) throw new ScoringRuleError(`Innings ${inningsNumber} not found.`, 404);
+      if (innings.status === "completed") {
+        throw new ScoringRuleError(`Innings ${inningsNumber} is already completed.`, 400);
+      }
+
+      const updated = await Innings.findOneAndUpdate(
+        { _id: innings._id, version: innings.version },
+        {
+          $set: {
+            status: "completed",
+            endReason: reason,
+            needsNewBatter: false,
+            needsNewBowler: false,
+          },
+          $inc: { version: 1 },
+        },
+        { session, returnDocument: "after", runValidators: true },
+      );
+
+      if (!updated) {
+        throw new ScoringRuleError(
+          "Concurrent innings completion conflict. Please refresh and retry.",
+          409,
+        );
+      }
+
+      if (
+        (match.format !== "TEST" && inningsNumber >= 2) ||
+        (match.format === "TEST" && inningsNumber >= 4)
+      ) {
+        await Match.updateOne(
+          { _id: matchObjectId },
+          { $set: { status: "completed" } },
+          { session },
+        );
+      }
+
+      resultDoc = updated;
+    });
+
+    return formatInnings(resultDoc!);
+  } finally {
+    await session.endSession();
   }
-
-  innings.status = "completed";
-  innings.endReason = reason;
-  innings.needsNewBatter = false;
-  innings.needsNewBowler = false;
-  innings.version += 1;
-  await innings.save();
-
-  return formatInnings(innings);
 }
 
 export async function getBallHistory(

@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import mongoose from "mongoose";
 import { Ball } from "../models/ball.model.js";
 import { Innings } from "../models/innings.model.js";
@@ -8,6 +9,9 @@ import { User } from "../models/user.model.js";
 import {
   broadcastBallRecorded,
   broadcastInningsUpdated,
+  broadcastMatchReset,
+  registerDemoMatchResolver,
+  setMatchCycleId,
 } from "../websocket/matchSocket.js";
 import type { DeliveryInput } from "./scoring.engine.js";
 import {
@@ -26,6 +30,7 @@ interface SimulatorState {
   running: boolean;
   intervalMs: number;
   matchId: string | null;
+  cycleId: string;
   startedAt: string | null;
   lastResetAt: string | null;
   deliveriesGenerated: number;
@@ -39,6 +44,7 @@ const state: SimulatorState = {
   running: false,
   intervalMs: DEFAULT_INTERVAL_MS,
   matchId: null,
+  cycleId: randomUUID(),
   startedAt: null,
   lastResetAt: null,
   deliveriesGenerated: 0,
@@ -47,6 +53,8 @@ const state: SimulatorState = {
   inFlight: false,
   pendingResetTicks: 0,
 };
+
+registerDemoMatchResolver(() => ensureDemoMatch());
 
 const COMMENTARY: Record<string, string[]> = {
   dot: [
@@ -237,16 +245,27 @@ export async function resolveMatchIdOrDemo(rawId: string): Promise<string> {
 
 async function resetDemoMatchData(matchId: string): Promise<void> {
   const matchObjectId = new mongoose.Types.ObjectId(matchId);
-  await Promise.all([
-    Ball.deleteMany({ matchId: matchObjectId }),
-    Innings.deleteMany({ matchId: matchObjectId }),
-    Match.updateOne(
-      { _id: matchObjectId },
-      { $set: { status: "upcoming", startTime: new Date() } },
-    ),
-  ]);
+  const nextCycleId = randomUUID();
+  const session = await mongoose.startSession();
+  try {
+    await session.withTransaction(async () => {
+      await Promise.all([
+        Ball.deleteMany({ matchId: matchObjectId }, { session }),
+        Innings.deleteMany({ matchId: matchObjectId }, { session }),
+        Match.updateOne(
+          { _id: matchObjectId },
+          { $set: { status: "upcoming", startTime: new Date() } },
+          { session },
+        ),
+      ]);
+    });
+  } finally {
+    await session.endSession();
+  }
+  state.cycleId = nextCycleId;
   state.lastResetAt = new Date().toISOString();
   state.pendingResetTicks = 0;
+  broadcastMatchReset(matchId, nextCycleId);
 }
 
 async function startNextDemoInnings(matchId: string, inningsNumber: 1 | 2) {
@@ -397,6 +416,7 @@ export async function startDemoSimulator(
 
   state.intervalMs = nextInterval;
   state.matchId = matchId;
+  setMatchCycleId(matchId, state.cycleId);
   state.running = true;
   state.startedAt = new Date().toISOString();
   state.lastError = null;
@@ -445,6 +465,7 @@ export function getDemoSimulatorStatus() {
     running: state.running,
     alias: "demo",
     matchId: state.matchId,
+    cycleId: state.cycleId,
     title: DEMO_MATCH_TITLE,
     intervalMs: state.intervalMs,
     startedAt: state.startedAt,

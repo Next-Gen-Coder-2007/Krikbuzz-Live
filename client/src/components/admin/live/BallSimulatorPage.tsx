@@ -1,9 +1,13 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Play, RefreshCw, Square } from "lucide-react";
 import { api, getApiErrorMessage } from "../../../api/client.ts";
 import { useMessage } from "../../../context/MessageContext.tsx";
 import Loader from "../../Loader.tsx";
 import ScorecardPanel from "./ScorecardPanel.tsx";
+import {
+  applyBallToScorecard,
+  applyInningsUpdateToScorecard,
+} from "./scorecardUpdater.ts";
 import type { LiveBall, LiveInnings, MatchScorecard } from "./types.ts";
 import { useMatchWebSocket } from "./useMatchWebSocket.ts";
 
@@ -35,7 +39,18 @@ export default function BallSimulatorPage() {
   const [inningsList, setInningsList] = useState<LiveInnings[]>([]);
   const [recentBalls, setRecentBalls] = useState<LiveBall[]>([]);
   const [scorecard, setScorecard] = useState<MatchScorecard | null>(null);
+  const activeMatchIdRef = useRef<string | null>(null);
+  const playerNamesRef = useRef<Map<string, string>>(new Map());
   const { showError, showSuccess } = useMessage();
+
+  activeMatchIdRef.current = simStatus?.matchId ?? null;
+
+  if (scorecard) {
+    for (const inn of scorecard.innings) {
+      for (const b of inn.batting) playerNamesRef.current.set(b.playerId, b.name);
+      for (const bw of inn.bowling) playerNamesRef.current.set(bw.playerId, bw.name);
+    }
+  }
 
   const fetchStatus = useCallback(async () => {
     try {
@@ -57,26 +72,22 @@ export default function BallSimulatorPage() {
         api.get<{ balls: LiveBall[] }>(`/matches/${matchId}/balls?limit=24&order=desc`),
         api.get<MatchScorecard>(`/matches/${matchId}/scorecard`),
       ]);
+      if (activeMatchIdRef.current !== matchId) return null;
       setInningsList(scRes.data.innings);
       setRecentBalls(ballsRes.data.balls);
       setScorecard(scRes.data);
+      return ballsRes.data.balls.map((b) => b.sequence);
     } catch {
-      // Non-blocking refresh
+      return null;
     }
   }, []);
-
-  useEffect(() => {
-    void fetchStatus().then((s) => {
-      if (s?.matchId) void refreshMatchData(s.matchId);
-    });
-  }, [fetchStatus, refreshMatchData]);
 
   const handleWsBall = useCallback(
     (ball: LiveBall, updatedInnings?: LiveInnings) => {
       setRecentBalls((prev) => {
-        if (prev.some((b) => b.sequence === ball.sequence)) return prev;
         // Detect fresh restart when sequence drops back to 1
         if (ball.sequence === 1) return [ball];
+        if (prev.some((b) => b.sequence === ball.sequence)) return prev;
         return [ball, ...prev].sort((a, b) => b.sequence - a.sequence).slice(0, 24);
       });
       if (updatedInnings) {
@@ -88,14 +99,21 @@ export default function BallSimulatorPage() {
           return next;
         });
       }
-      if (simStatus?.matchId) {
-        void api
-          .get<MatchScorecard>(`/matches/${simStatus.matchId}/scorecard`)
-          .then(({ data }) => setScorecard(data))
-          .catch(() => {});
-      }
+      setScorecard((prev) => {
+        const lookup = (id: string) => playerNamesRef.current.get(id) ?? "Unknown";
+        // Fresh cycle reset when sequence drops back to 1
+        if (ball.sequence === 1 && prev && updatedInnings) {
+          return applyBallToScorecard(
+            { ...prev, innings: [] },
+            ball,
+            updatedInnings,
+            lookup,
+          );
+        }
+        return applyBallToScorecard(prev, ball, updatedInnings, lookup);
+      });
     },
-    [simStatus?.matchId],
+    [],
   );
 
   const handleWsInningsUpdate = useCallback((innings: LiveInnings) => {
@@ -106,16 +124,43 @@ export default function BallSimulatorPage() {
       next[idx] = innings;
       return next;
     });
+    setScorecard((prev) => applyInningsUpdateToScorecard(prev, innings));
   }, []);
 
-  useMatchWebSocket({
+  const handleWsReset = useCallback(() => {
+    setInningsList([]);
+    setRecentBalls([]);
+    setScorecard((prev) => (prev ? { ...prev, innings: [] } : null));
+    playerNamesRef.current.clear();
+  }, []);
+
+  const { markSequencesSeen } = useMatchWebSocket({
     matchId: simStatus?.matchId ?? null,
     onBall: handleWsBall,
     onInningsUpdate: handleWsInningsUpdate,
     onSnapshot: (innings) => {
       if (innings.length > 0) setInningsList(innings);
     },
+    onReset: handleWsReset,
+    onResyncRequired: () => {
+      if (activeMatchIdRef.current) {
+        void refreshMatchData(activeMatchIdRef.current).then((seqs) => {
+          if (seqs && seqs.length > 0) markSequencesSeen(seqs);
+        });
+      }
+    },
   });
+
+  useEffect(() => {
+    void fetchStatus().then((s) => {
+      if (s?.matchId) {
+        activeMatchIdRef.current = s.matchId;
+        void refreshMatchData(s.matchId).then((seqs) => {
+          if (seqs && seqs.length > 0) markSequencesSeen(seqs);
+        });
+      }
+    });
+  }, [fetchStatus, refreshMatchData, markSequencesSeen]);
 
   const handleStart = async () => {
     setBusy(true);

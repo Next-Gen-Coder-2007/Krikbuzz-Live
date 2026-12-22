@@ -6,7 +6,7 @@ import {
   TEAM_STATUSES,
   TEAM_TYPES,
   Team,
-  type TeamDocument,
+  type ITeam,
 } from "../models/team.model.js";
 
 const OPTIONAL_TEXT_FIELDS = [
@@ -148,7 +148,7 @@ function getParamId(raw: string | string[] | undefined): string | null {
   return mongoose.Types.ObjectId.isValid(raw) ? raw : null;
 }
 
-function formatTeam(team: TeamDocument) {
+function formatTeam(team: ITeam & { _id: mongoose.Types.ObjectId }) {
   return {
     id: team._id.toString(),
     name: team.name,
@@ -203,7 +203,7 @@ export const listTeams: RequestHandler = async (req, res) => {
   }
 
   try {
-    const teams = await Team.find(filter).sort({ createdAt: -1 });
+    const teams = await Team.find(filter).sort({ createdAt: -1 }).lean();
     res.status(200).json({ teams: teams.map(formatTeam) });
   } catch (err) {
     console.error("List teams error:", err);
@@ -219,7 +219,7 @@ export const getTeamById: RequestHandler = async (req, res) => {
   }
 
   try {
-    const team = await Team.findById(id);
+    const team = await Team.findById(id).lean();
     if (!team) {
       res.status(404).json({ error: "Team not found." });
       return;

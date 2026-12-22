@@ -34,11 +34,18 @@ export default function AdminLayout({ children }: AdminLayoutProps) {
     let active = true;
     const verifyAdmin = async () => {
       try {
-        const [{ data }] = await Promise.all([
-          api.get<{ user: AdminUser }>("/auth/me"),
-          api.get("/admin"),
-        ]);
-        if (active) setUser(data.user);
+        // /auth/me queries MongoDB live, avoiding a redundant parallel /api/admin call
+        const { data } = await api.get<{ user: AdminUser }>("/auth/me");
+        if (!active) return;
+        if (data.user.role !== "admin") {
+          if (!warnedRef.current) {
+            warnedRef.current = true;
+            showError("Admin access required.");
+          }
+          navigate("/dashboard", { replace: true });
+          return;
+        }
+        setUser(data.user);
       } catch (err) {
         if (!active) return;
         const status = axios.isAxiosError(err) ? err.response?.status : undefined;

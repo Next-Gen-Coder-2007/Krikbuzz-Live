@@ -1,11 +1,13 @@
 import type { RequestHandler } from "express";
 import mongoose from "mongoose";
 import { z } from "zod";
+import { Ball } from "../models/ball.model.js";
+import { Innings } from "../models/innings.model.js";
 import {
   MATCH_FORMATS,
   MATCH_STATUSES,
   Match,
-  type MatchDocument,
+  type IMatch,
 } from "../models/match.model.js";
 import { Player } from "../models/player.model.js";
 import { Team } from "../models/team.model.js";
@@ -128,7 +130,7 @@ function formatTeamRef(team: PopulatedTeam) {
   };
 }
 
-function formatMatch(match: MatchDocument) {
+function formatMatch(match: IMatch & { _id: mongoose.Types.ObjectId }) {
   const populatedTeams = (match.teams as unknown as PopulatedTeam[]).map((t) =>
     formatTeamRef(t),
   );
@@ -341,7 +343,8 @@ export const listMatches: RequestHandler = async (req, res) => {
         .populate("createdBy", "name email")
         .sort({ startTime: -1, createdAt: -1 })
         .skip(skip)
-        .limit(limit),
+        .limit(limit)
+        .lean(),
     ]);
 
     res.status(200).json({
@@ -367,7 +370,7 @@ export const getMatchById: RequestHandler = async (req, res) => {
   }
 
   try {
-    const match = await Match.findById(id).populate(MATCH_POPULATE);
+    const match = await Match.findById(id).populate(MATCH_POPULATE).lean();
     if (!match) {
       res.status(404).json({ error: "Match not found." });
       return;
@@ -447,6 +450,39 @@ export const updateMatch: RequestHandler = async (req, res) => {
       return;
     }
 
+    const scoringStarted = Boolean(await Innings.exists({ matchId: id }));
+
+    if (scoringStarted) {
+      if (data.teams !== undefined) {
+        const existingTeams = existing.teams.map((t) => t.toString()).sort().join(",");
+        const requestedTeams = [...data.teams].sort().join(",");
+        if (existingTeams !== requestedTeams) {
+          res.status(409).json({
+            error: "Cannot change match teams after scoring has started.",
+          });
+          return;
+        }
+      }
+      if (data.format !== undefined && data.format !== existing.format) {
+        res.status(409).json({
+          error: "Cannot change match format after scoring has started.",
+        });
+        return;
+      }
+      if (data.playingXI !== undefined) {
+        res.status(409).json({
+          error: "Cannot replace Playing XI after scoring has started.",
+        });
+        return;
+      }
+      if (data.status === "upcoming") {
+        res.status(409).json({
+          error: "Cannot revert a match back to 'upcoming' after scoring has started.",
+        });
+        return;
+      }
+    }
+
     const nextTeams = data.teams ?? existing.teams.map((t) => t.toString());
     const nextPlayingXI =
       data.playingXI ??
@@ -499,19 +535,46 @@ export const deleteMatch: RequestHandler = async (req, res) => {
     return;
   }
 
+  const session = await mongoose.startSession();
   try {
-    const match = await Match.findByIdAndDelete(id);
-    if (!match) {
+    let deletedId: string | null = null;
+    await session.withTransaction(async () => {
+      const existing = await Match.findById(id).session(session).lean();
+      if (!existing) {
+        return;
+      }
+      if (existing.status === "live") {
+        throw new Error("LIVE_MATCH_DELETE_BLOCKED");
+      }
+
+      const matchObjectId = new mongoose.Types.ObjectId(id);
+      await Promise.all([
+        Ball.deleteMany({ matchId: matchObjectId }, { session }),
+        Innings.deleteMany({ matchId: matchObjectId }, { session }),
+        Match.deleteOne({ _id: matchObjectId }, { session }),
+      ]);
+      deletedId = id;
+    });
+
+    if (!deletedId) {
       res.status(404).json({ error: "Match not found." });
       return;
     }
 
     res.status(200).json({
-      message: "Match deleted successfully.",
-      id: match._id.toString(),
+      message: "Match and dependent scoring records deleted successfully.",
+      id: deletedId,
     });
   } catch (err) {
+    if (err instanceof Error && err.message === "LIVE_MATCH_DELETE_BLOCKED") {
+      res.status(409).json({
+        error: "Cannot delete a live match while scoring is in progress. Complete it first.",
+      });
+      return;
+    }
     console.error("Delete match error:", err);
     res.status(500).json({ error: "Failed to delete match." });
+  } finally {
+    await session.endSession();
   }
 };

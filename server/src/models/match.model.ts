@@ -126,6 +126,6 @@ const matchSchema = new Schema<IMatch>(
 matchSchema.index({ status: 1, startTime: -1 });
 matchSchema.index({ format: 1, startTime: -1 });
 matchSchema.index({ teams: 1 });
-matchSchema.index({ startTime: -1 });
+matchSchema.index({ startTime: -1, createdAt: -1 });
 
 export const Match = model<IMatch>("Match", matchSchema);

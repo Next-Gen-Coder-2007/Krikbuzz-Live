@@ -3,7 +3,6 @@ import mongoose from "mongoose";
 import { WebSocket, WebSocketServer } from "ws";
 import { Ball } from "../models/ball.model.js";
 import { Innings } from "../models/innings.model.js";
-import { resolveMatchIdOrDemo } from "../services/demoSimulator.service.js";
 import { formatBall, formatInnings } from "../services/scoring.service.js";
 
 interface MatchClient {
@@ -13,8 +12,24 @@ interface MatchClient {
 }
 
 const rooms = new Map<string, Set<MatchClient>>();
+const matchCycles = new Map<string, string>();
 const MAX_REPLAY_BALLS = 200;
+const MAX_WS_PAYLOAD_BYTES = 4096;
 const HEARTBEAT_INTERVAL_MS = 30_000;
+
+let demoResolver: (() => Promise<string>) | null = null;
+
+export function registerDemoMatchResolver(resolver: () => Promise<string>): void {
+  demoResolver = resolver;
+}
+
+export function setMatchCycleId(matchId: string, cycleId: string): void {
+  matchCycles.set(matchId, cycleId);
+}
+
+export function getMatchCycleId(matchId: string): string | null {
+  return matchCycles.get(matchId) ?? null;
+}
 
 function addClientToRoom(client: MatchClient): void {
   let room = rooms.get(client.matchId);
@@ -57,9 +72,11 @@ export function broadcastBallRecorded(
   ball: { sequence: number } & Record<string, unknown>,
   innings: Record<string, unknown>,
 ): void {
+  const cycleId = getMatchCycleId(matchId);
   broadcastToMatch(matchId, {
     type: "ball",
     matchId,
+    ...(cycleId ? { cycleId } : {}),
     sequence: ball.sequence,
     ball,
     innings,
@@ -70,15 +87,30 @@ export function broadcastInningsUpdated(
   matchId: string,
   innings: Record<string, unknown>,
 ): void {
+  const cycleId = getMatchCycleId(matchId);
   broadcastToMatch(matchId, {
     type: "innings_update",
     matchId,
+    ...(cycleId ? { cycleId } : {}),
     innings,
   });
 }
 
+export function broadcastMatchReset(matchId: string, cycleId: string): void {
+  setMatchCycleId(matchId, cycleId);
+  broadcastToMatch(matchId, {
+    type: "reset",
+    matchId,
+    cycleId,
+  });
+}
+
 export function attachMatchWebSocket(httpServer: HttpServer): WebSocketServer {
-  const wss = new WebSocketServer({ server: httpServer, path: "/ws" });
+  const wss = new WebSocketServer({
+    server: httpServer,
+    path: "/ws",
+    maxPayload: MAX_WS_PAYLOAD_BYTES,
+  });
 
   wss.on("connection", async (ws, req) => {
     const requestUrl = new URL(req.url ?? "/ws", `http://${req.headers.host ?? "localhost"}`);
@@ -87,8 +119,12 @@ export function attachMatchWebSocket(httpServer: HttpServer): WebSocketServer {
 
     let matchId = rawMatchId;
     if (rawMatchId === "demo") {
+      if (!demoResolver) {
+        ws.close(1011, "Demo match resolver is not configured.");
+        return;
+      }
       try {
-        matchId = await resolveMatchIdOrDemo("demo");
+        matchId = await demoResolver();
       } catch {
         ws.close(1011, "Demo match is not ready yet.");
         return;
@@ -106,6 +142,11 @@ export function attachMatchWebSocket(httpServer: HttpServer): WebSocketServer {
     const client: MatchClient = { ws, matchId, isAlive: true };
     addClientToRoom(client);
 
+    // Public read-only live stream: ignore incoming client frames safely
+    ws.on("message", () => {
+      // No client-initiated mutations allowed over WebSocket
+    });
+
     ws.on("pong", () => {
       client.isAlive = true;
     });
@@ -120,40 +161,59 @@ export function attachMatchWebSocket(httpServer: HttpServer): WebSocketServer {
 
     try {
       const matchObjectId = new mongoose.Types.ObjectId(matchId);
+      const cycleId = getMatchCycleId(matchId);
 
-      // Replay missed deliveries in strict ascending sequence order on reconnect
-      if (since !== null) {
+      const latestBall = await Ball.findOne({ matchId: matchObjectId })
+        .sort({ sequence: -1 })
+        .select("sequence")
+        .lean();
+      const latestSequence = latestBall?.sequence ?? 0;
+
+      // Replay missed deliveries in ascending sequence order (or request full resync if window exceeded)
+      if (since !== null && since < latestSequence) {
         const missedBalls = await Ball.find({
           matchId: matchObjectId,
           sequence: { $gt: since },
         })
           .sort({ sequence: 1 })
-          .limit(MAX_REPLAY_BALLS)
+          .limit(MAX_REPLAY_BALLS + 1)
           .populate("striker", "displayName fullName role")
           .populate("nonStriker", "displayName fullName role")
           .populate("bowler", "displayName fullName role")
           .populate("wicket.playerOut", "displayName fullName")
           .populate("wicket.fielder", "displayName fullName");
 
+        if (missedBalls.length > MAX_REPLAY_BALLS) {
+          safeSend(ws, {
+            type: "resync_required",
+            matchId,
+            ...(cycleId ? { cycleId } : {}),
+            latestSequence,
+            reason: "replay_window_exceeded",
+          });
+          return;
+        }
+
         for (const ball of missedBalls) {
           safeSend(ws, {
             type: "replay_ball",
             matchId,
+            ...(cycleId ? { cycleId } : {}),
             sequence: ball.sequence,
             ball: formatBall(ball),
           });
         }
       }
 
-      const [inningsList, latestBall] = await Promise.all([
-        Innings.find({ matchId: matchObjectId }).sort({ inningsNumber: 1 }),
-        Ball.findOne({ matchId: matchObjectId }).sort({ sequence: -1 }).select("sequence").lean(),
-      ]);
+      const inningsList = await Innings.find({ matchId: matchObjectId }).sort({
+        inningsNumber: 1,
+      });
 
       safeSend(ws, {
         type: "snapshot",
         matchId,
-        lastSequence: latestBall?.sequence ?? 0,
+        ...(cycleId ? { cycleId } : {}),
+        lastSequence: latestSequence,
         innings: inningsList.map(formatInnings),
       });
     } catch (err) {

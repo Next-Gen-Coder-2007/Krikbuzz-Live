@@ -17,6 +17,7 @@ import matchRoutes from "./routes/match.routes.js";
 import scoringRoutes from "./routes/scoring.routes.js";
 import simulatorRoutes from "./routes/simulator.routes.js";
 import { attachMatchWebSocket } from "./websocket/matchSocket.js";
+import { stopDemoSimulator } from "./services/demoSimulator.service.js";
 
 dotenv.config();
 
@@ -60,7 +61,21 @@ app.use("/api/simulator", simulatorRoutes);
 const httpServer = createServer(app);
 attachMatchWebSocket(httpServer);
 
-mongoose.connect(MONGODB_URI!)
+const shutdown = () => {
+  stopDemoSimulator();
+  httpServer.close(() => {
+    void mongoose.disconnect().finally(() => process.exit(0));
+  });
+};
+process.on("SIGINT", shutdown);
+process.on("SIGTERM", shutdown);
+
+mongoose
+  .connect(MONGODB_URI!, {
+    minPoolSize: 2,
+    serverSelectionTimeoutMS: 10000,
+    socketTimeoutMS: 45000,
+  })
   .then(() => {
     console.log("Connected to MongoDB");
     httpServer.listen(PORT, () => {

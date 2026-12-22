@@ -1,7 +1,7 @@
 import type { RequestHandler } from "express";
 import bcrypt from "bcryptjs";
 import { z } from "zod";
-import { User, type UserDocument } from "../models/user.model.js";
+import { User, type IUser } from "../models/user.model.js";
 import {
   clearAuthCookie,
   setAuthCookie,
@@ -19,7 +19,7 @@ const loginSchema = z.object({
   password: z.string().min(1, "Password is required.").max(128),
 });
 
-function formatUser(user: UserDocument) {
+function formatUser(user: Pick<IUser, "name" | "email" | "role" | "createdAt"> & { _id: { toString(): string } }) {
   return {
     id: user._id.toString(),
     name: user.name,
@@ -112,7 +112,9 @@ export const getMe: RequestHandler = async (_req, res) => {
       return;
     }
 
-    const user = await User.findById(userId);
+    const user = await User.findById(userId)
+      .select("name email role createdAt")
+      .lean();
     if (!user) {
       res.status(404).json({ error: "User not found." });
       return;
