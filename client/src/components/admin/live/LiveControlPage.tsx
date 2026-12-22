@@ -3,6 +3,7 @@ import { Flag, Play, Radio, RefreshCw, Repeat2, Wifi, WifiOff } from "lucide-rea
 import { api, getApiErrorMessage } from "../../../api/client.ts";
 import { useMessage } from "../../../context/MessageContext.tsx";
 import Loader from "../../Loader.tsx";
+import Modal from "../../Modal.tsx";
 import MatchStatusBadge, { MatchFormatBadge } from "../matches/MatchStatusBadge.tsx";
 import type { Match, MatchPlayerRef } from "../matches/types.ts";
 import TeamLogo from "../teams/TeamLogo.tsx";
@@ -39,6 +40,8 @@ export default function LiveControlPage() {
   const [startModalOpen, setStartModalOpen] = useState(false);
   const [changePlayerKind, setChangePlayerKind] = useState<"batter" | "bowler" | null>(null);
   const [changingPlayer, setChangingPlayer] = useState(false);
+  const [confirmEndOpen, setConfirmEndOpen] = useState(false);
+  const [endingInnings, setEndingInnings] = useState(false);
   const activeMatchIdRef = useRef<string | null>(null);
   const playerLookupRef = useRef<(id: string) => string>(() => "Unknown");
   const { showError, showSuccess } = useMessage();
@@ -257,16 +260,19 @@ export default function LiveControlPage() {
 
   const handleCompleteInnings = async () => {
     if (!selectedMatchId || !activeInnings) return;
-    if (!window.confirm(`Complete Innings ${activeInnings.inningsNumber}?`)) return;
+    setEndingInnings(true);
     try {
       const { data } = await api.patch<{ innings: LiveInnings }>(
         `/matches/${selectedMatchId}/innings/${activeInnings.inningsNumber}/complete`,
         { reason: "manual" },
       );
+      setConfirmEndOpen(false);
       handleWsInningsUpdate(data.innings);
       showSuccess(`Innings ${activeInnings.inningsNumber} completed.`);
     } catch (err) {
       showError(getApiErrorMessage(err, "Failed to complete innings."));
+    } finally {
+      setEndingInnings(false);
     }
   };
 
@@ -444,7 +450,7 @@ export default function LiveControlPage() {
                     {activeInnings?.status === "in_progress" && (
                       <button
                         type="button"
-                        onClick={() => void handleCompleteInnings()}
+                        onClick={() => setConfirmEndOpen(true)}
                         className="inline-flex h-10 items-center gap-1.5 rounded-lg border border-white/20 bg-white/10 px-3.5 text-xs font-bold text-white hover:bg-white/20 cursor-pointer"
                       >
                         <Flag className="h-3.5 w-3.5" strokeWidth={2} />
@@ -587,6 +593,49 @@ export default function LiveControlPage() {
         onClose={() => setChangePlayerKind(null)}
         onConfirm={(id) => void handleChangePlayer(id)}
       />
+
+      <Modal
+        open={confirmEndOpen}
+        onClose={() => {
+          if (!endingInnings) setConfirmEndOpen(false);
+        }}
+        role="alertdialog"
+        size="sm"
+        eyebrow="Confirm Action"
+        title={`End Innings ${activeInnings?.inningsNumber ?? ""}?`}
+        description="This will mark the current innings as completed. You will no longer be able to record deliveries for it."
+        closeOnBackdrop={!endingInnings}
+        closeOnEscape={!endingInnings}
+        footer={
+          <div className="flex items-center justify-end gap-2.5">
+            <button
+              type="button"
+              disabled={endingInnings}
+              onClick={() => setConfirmEndOpen(false)}
+              className="inline-flex h-9 items-center rounded-lg border border-[#E2E8F0] bg-white px-4 text-xs font-bold text-[#334155] hover:bg-[#F8FAFC] disabled:opacity-50 cursor-pointer"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              disabled={endingInnings}
+              onClick={() => void handleCompleteInnings()}
+              className="inline-flex h-9 items-center rounded-lg bg-[#DC2626] px-4 text-xs font-bold text-white hover:bg-[#B91C1C] disabled:opacity-50 cursor-pointer"
+            >
+              {endingInnings ? "Ending..." : "End Innings"}
+            </button>
+          </div>
+        }
+      >
+        {activeInnings && (
+          <div className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-4 py-3 text-xs text-[#334155] tabular-nums">
+            Current score:{" "}
+            <strong className="text-[#111827]">
+              {activeInnings.totalRuns}/{activeInnings.wickets} ({activeInnings.overs} ov)
+            </strong>
+          </div>
+        )}
+      </Modal>
     </div>
   );
 }

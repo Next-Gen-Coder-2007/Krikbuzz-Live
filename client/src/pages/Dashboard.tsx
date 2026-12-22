@@ -12,9 +12,11 @@ import {
 } from "lucide-react";
 import { api, getApiErrorMessage } from "../api/client.ts";
 import Loader from "../components/Loader.tsx";
+import CommentaryPanel from "../components/admin/live/CommentaryPanel.tsx";
 import ScorecardPanel from "../components/admin/live/ScorecardPanel.tsx";
 import {
   resolveId,
+  type CommentaryItem,
   type LiveBall,
   type LiveInnings,
   type MatchScorecard,
@@ -73,6 +75,12 @@ export default function Dashboard() {
   const [recentBalls, setRecentBalls] = useState<LiveBall[]>([]);
   const [scorecard, setScorecard] = useState<MatchScorecard | null>(null);
   const [loadingMatchState, setLoadingMatchState] = useState(false);
+
+  const [commentaryItems, setCommentaryItems] = useState<CommentaryItem[]>([]);
+  const [commentaryPage, setCommentaryPage] = useState(1);
+  const [commentaryTotalPages, setCommentaryTotalPages] = useState(1);
+  const [loadingCommentary, setLoadingCommentary] = useState(false);
+  const [loadingMoreCommentary, setLoadingMoreCommentary] = useState(false);
 
   const warnedRef = useRef(false);
   const activeMatchIdRef = useRef<string | null>(null);
@@ -221,16 +229,62 @@ export default function Dashboard() {
     );
   }, []);
 
+  const fetchCommentary = useCallback(
+    async (matchId: string, page = 1, append = false) => {
+      if (append) {
+        setLoadingMoreCommentary(true);
+      } else {
+        setLoadingCommentary(true);
+      }
+      try {
+        const { data } = await api.get<{
+          commentary: CommentaryItem[];
+          pagination: { page: number; totalPages: number };
+        }>(`/matches/${matchId}/commentary?page=${page}&limit=20`);
+        if (activeMatchIdRef.current !== matchId) return;
+        setCommentaryPage(data.pagination.page);
+        setCommentaryTotalPages(data.pagination.totalPages);
+        setCommentaryItems((prev) => {
+          if (!append) return data.commentary;
+          const seen = new Set(prev.map((c) => c.id));
+          const merged = [...prev, ...data.commentary.filter((c) => !seen.has(c.id))];
+          return merged.sort((a, b) => b.eventSequence - a.eventSequence);
+        });
+      } catch {
+        // Commentary errors must never disrupt the scoreboard
+      } finally {
+        if (activeMatchIdRef.current === matchId) {
+          setLoadingCommentary(false);
+          setLoadingMoreCommentary(false);
+        }
+      }
+    },
+    [],
+  );
+
+  const handleWsCommentary = useCallback((item: CommentaryItem) => {
+    setCommentaryItems((prev) => {
+      if (prev.some((c) => c.id === item.id || (c.eventSequence === item.eventSequence && c.type === item.type))) {
+        return prev;
+      }
+      return [item, ...prev].sort((a, b) => b.eventSequence - a.eventSequence).slice(0, 100);
+    });
+  }, []);
+
   const { status: wsStatus, markSequencesSeen } = useMatchWebSocket({
     matchId: selectedMatchId,
     onBall: handleWsBall,
     onInningsUpdate: handleWsInningsUpdate,
+    onCommentary: handleWsCommentary,
     onSnapshot: (innings) => {
       if (innings.length > 0) setInningsList(innings);
     },
     onReset: () => {
       setInningsList([]);
       setRecentBalls([]);
+      setCommentaryItems([]);
+      setCommentaryPage(1);
+      setCommentaryTotalPages(1);
       setScorecard((prev) => (prev ? { ...prev, innings: [] } : null));
     },
     onResyncRequired: () => {
@@ -238,6 +292,7 @@ export default function Dashboard() {
         void fetchMatchState(activeMatchIdRef.current).then((seqs) => {
           if (seqs && seqs.length > 0) markSequencesSeen(seqs);
         });
+        void fetchCommentary(activeMatchIdRef.current, 1, false);
       }
     },
   });
@@ -247,12 +302,16 @@ export default function Dashboard() {
     setRecentBalls([]);
     setScorecard(null);
     setSelectedInningsNumber(null);
+    setCommentaryItems([]);
+    setCommentaryPage(1);
+    setCommentaryTotalPages(1);
 
     if (!selectedMatchId) return;
     void fetchMatchState(selectedMatchId).then((seqs) => {
       if (seqs && seqs.length > 0) markSequencesSeen(seqs);
     });
-  }, [selectedMatchId, fetchMatchState, markSequencesSeen]);
+    void fetchCommentary(selectedMatchId, 1, false);
+  }, [selectedMatchId, fetchMatchState, fetchCommentary, markSequencesSeen]);
 
   const handleLogout = async () => {
     setLoggingOut(true);
@@ -636,10 +695,23 @@ export default function Dashboard() {
                     <Loader size="md" text="Loading live scorecard..." />
                   </div>
                 ) : (
-                  <ScorecardPanel
-                    recentBalls={filteredRecentBalls}
-                    scorecardInnings={currentScorecardInnings}
-                  />
+                  <div className="space-y-6">
+                    <ScorecardPanel
+                      recentBalls={filteredRecentBalls}
+                      scorecardInnings={currentScorecardInnings}
+                    />
+                    <CommentaryPanel
+                      items={commentaryItems}
+                      loading={loadingCommentary}
+                      hasMore={commentaryPage < commentaryTotalPages}
+                      loadingMore={loadingMoreCommentary}
+                      onLoadMore={() => {
+                        if (selectedMatchId) {
+                          void fetchCommentary(selectedMatchId, commentaryPage + 1, true);
+                        }
+                      }}
+                    />
+                  </div>
                 )}
               </>
             )}
