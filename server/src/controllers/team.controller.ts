@@ -396,7 +396,7 @@ export const updateTeam: RequestHandler = async (req, res) => {
     if (Object.keys($unset).length > 0) updateQuery.$unset = $unset;
 
     const team = await Team.findByIdAndUpdate(id, updateQuery, {
-      new: true,
+      returnDocument: "after",
       runValidators: true,
     });
 

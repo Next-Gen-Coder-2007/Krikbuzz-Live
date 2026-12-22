@@ -207,7 +207,7 @@ export const updateUser: RequestHandler = async (req, res) => {
     const user = await User.findByIdAndUpdate(
       id,
       { $set },
-      { new: true, runValidators: true },
+      { returnDocument: "after", runValidators: true },
     );
 
     if (!user) {
