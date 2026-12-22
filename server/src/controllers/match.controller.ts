@@ -11,6 +11,7 @@ import {
 } from "../models/match.model.js";
 import { Player } from "../models/player.model.js";
 import { Team } from "../models/team.model.js";
+import { deleteCommentaryForMatch } from "../services/commentary.service.js";
 
 const playingXIEntrySchema = z.object({
   team: z.string().trim().min(1, "Team ID is required for Playing XI."),
@@ -548,11 +549,11 @@ export const deleteMatch: RequestHandler = async (req, res) => {
       }
 
       const matchObjectId = new mongoose.Types.ObjectId(id);
-      await Promise.all([
-        Ball.deleteMany({ matchId: matchObjectId }, { session }),
-        Innings.deleteMany({ matchId: matchObjectId }, { session }),
-        Match.deleteOne({ _id: matchObjectId }, { session }),
-      ]);
+      // Execute sequentially: MongoDB replica-set transactions forbid concurrent ops on the same session
+      await Ball.deleteMany({ matchId: matchObjectId }, { session });
+      await Innings.deleteMany({ matchId: matchObjectId }, { session });
+      await deleteCommentaryForMatch(matchObjectId, session);
+      await Match.deleteOne({ _id: matchObjectId }, { session });
       deletedId = id;
     });
 
