@@ -4,12 +4,14 @@ import { ADMIN_NAV_ITEMS } from "../components/admin/adminNav.ts";
 import TeamsPage from "../components/admin/teams/TeamsPage.tsx";
 import PlayersPage from "../components/admin/players/PlayersPage.tsx";
 import UsersPage from "../components/admin/users/UsersPage.tsx";
+import MatchesRouter from "../components/admin/matches/MatchesRouter.tsx";
 
 export default function Admin() {
   const location = useLocation();
   const isTeamsRoute = location.pathname.startsWith("/admin/teams");
   const isPlayersRoute = location.pathname.startsWith("/admin/players");
   const isUsersRoute = location.pathname.startsWith("/admin/users");
+  const isMatchesRoute = location.pathname.startsWith("/admin/matches");
   const activeItem =
     ADMIN_NAV_ITEMS.find((item) =>
       item.end ? location.pathname === item.to : location.pathname.startsWith(item.to),
@@ -19,7 +21,9 @@ export default function Admin() {
   return (
     <AdminLayout>
       {(user) =>
-        isTeamsRoute ? (
+        isMatchesRoute ? (
+          <MatchesRouter />
+        ) : isTeamsRoute ? (
           <TeamsPage />
         ) : isPlayersRoute ? (
           <PlayersPage />
