@@ -1,3 +1,4 @@
+import { createServer } from "node:http";
 import express from "express";
 import dotenv from "dotenv";
 import mongoose from "mongoose";
@@ -13,6 +14,9 @@ import playerRoutes from "./routes/player.routes.js";
 import uploadRoutes from "./routes/upload.routes.js";
 import userRoutes from "./routes/user.routes.js";
 import matchRoutes from "./routes/match.routes.js";
+import scoringRoutes from "./routes/scoring.routes.js";
+import simulatorRoutes from "./routes/simulator.routes.js";
+import { attachMatchWebSocket } from "./websocket/matchSocket.js";
 
 dotenv.config();
 
@@ -50,11 +54,16 @@ app.use("/api/players", playerRoutes);
 app.use("/api/uploads", uploadRoutes);
 app.use("/api/users", userRoutes);
 app.use("/api/matches", matchRoutes);
+app.use("/api/matches", scoringRoutes);
+app.use("/api/simulator", simulatorRoutes);
+
+const httpServer = createServer(app);
+attachMatchWebSocket(httpServer);
 
 mongoose.connect(MONGODB_URI!)
   .then(() => {
     console.log("Connected to MongoDB");
-    app.listen(PORT, () => {
+    httpServer.listen(PORT, () => {
       console.log(`Server is running on port ${PORT}`);
     });
   })
