@@ -3,13 +3,54 @@ import { motion } from "framer-motion";
 import { ArrowRight, Activity } from "lucide-react";
 
 const DELIVERIES = [
-  { id: 1, val: "1", cls: "bg-[#1F2937] text-white" },
-  { id: 2, val: "4", cls: "bg-[#10B981] text-[#111827]" },
-  { id: 3, val: "0", cls: "bg-[#1F2937] text-[#9CA3AF]" },
-  { id: 4, val: "6", cls: "bg-[#F59E0B] text-[#111827]" },
-  { id: 5, val: "2", cls: "bg-[#1F2937] text-white" },
-  { id: 6, val: "W", cls: "bg-[#EF4444] text-white" },
+  { id: 1, val: "1", cls: "bg-white/10 text-white border border-white/15" },
+  { id: 2, val: "4", cls: "bg-[#059669] text-white border border-[#34D399]/50" },
+  { id: 3, val: "0", cls: "bg-white/5 text-[#94A3B8] border border-white/10" },
+  { id: 4, val: "6", cls: "bg-[#D97706] text-white border border-[#FBBF24]/50" },
+  { id: 5, val: "2", cls: "bg-white/10 text-white border border-white/15" },
+  { id: 6, val: "W", cls: "bg-[#DC2626] text-white border border-[#F87171]/50" },
 ];
+
+function IndiaFlag({ className = "h-4 w-6 rounded-[2px] shrink-0" }: { className?: string }) {
+  return (
+    <svg
+      viewBox="0 0 36 24"
+      preserveAspectRatio="xMidYMid slice"
+      className={className}
+      aria-hidden="true"
+    >
+      <rect width="36" height="8" fill="#FF9933" />
+      <rect y="8" width="36" height="8" fill="#FFFFFF" />
+      <rect y="16" width="36" height="8" fill="#138808" />
+      <circle cx="18" cy="12" r="2.8" fill="none" stroke="#000080" strokeWidth="0.9" />
+      <circle cx="18" cy="12" r="0.6" fill="#000080" />
+    </svg>
+  );
+}
+
+function AustraliaFlag({ className = "h-4 w-6 rounded-[2px] shrink-0" }: { className?: string }) {
+  return (
+    <svg
+      viewBox="0 0 36 24"
+      preserveAspectRatio="xMidYMid slice"
+      className={className}
+      aria-hidden="true"
+    >
+      <rect width="36" height="24" fill="#00008B" />
+      <path d="M0 0h18v12H0z" fill="#012169" />
+      <path d="M0 0l18 12M18 0L0 12" stroke="#FFFFFF" strokeWidth="2.4" />
+      <path d="M0 0l18 12M18 0L0 12" stroke="#C8102E" strokeWidth="1.2" />
+      <path d="M9 0v12M0 6h18" stroke="#FFFFFF" strokeWidth="4" />
+      <path d="M9 0v12M0 6h18" stroke="#C8102E" strokeWidth="2.2" />
+      <circle cx="9" cy="18" r="2.1" fill="#FFFFFF" />
+      <circle cx="27" cy="6" r="1.2" fill="#FFFFFF" />
+      <circle cx="31" cy="10" r="1.2" fill="#FFFFFF" />
+      <circle cx="24" cy="11" r="1.2" fill="#FFFFFF" />
+      <circle cx="28" cy="16" r="1.5" fill="#FFFFFF" />
+      <circle cx="30" cy="19.5" r="0.9" fill="#FFFFFF" />
+    </svg>
+  );
+}
 
 export default function Hero() {
   return (
@@ -32,7 +73,7 @@ export default function Hero() {
         className="pointer-events-none absolute inset-x-0 bottom-0 h-32 bg-gradient-to-t from-black/60 to-transparent"
       />
 
-      <div className="relative z-10 mx-auto max-w-7xl px-4 sm:px-6 lg:px-10 pt-28 pb-14 md:pt-32 md:pb-20 lg:pt-26 lg:pb-24 flex flex-col items-center">
+      <div className="relative z-10 mx-auto max-w-7xl px-4 sm:px-6 lg:px-10 pt-24 pb-12 md:pt-26 md:pb-16 flex flex-col items-center">
         <motion.div
           initial={{ opacity: 0, y: 20 }}
           animate={{ opacity: 1, y: 0 }}
@@ -41,94 +82,143 @@ export default function Hero() {
         >
           <div className="flex flex-col md:flex-row items-stretch md:items-center justify-center">
             <div
-              className="hidden md:flex flex-col justify-center bg-[#2563EB] text-white pl-12 pr-7 lg:pl-16 lg:pr-9 py-5 min-w-[205px] lg:min-w-[245px] -mr-2 z-0 border-y-2 border-l-2 border-white/25"
+              className="relative overflow-hidden hidden md:flex flex-col justify-center bg-[#0D1117] text-white pl-10 pr-6 lg:pl-12 lg:pr-7 py-3.5 min-w-[195px] lg:min-w-[225px] -mr-2 z-0 border-y border-l border-white/25"
               style={{
-                clipPath: "polygon(0 0, 100% 0, 100% 100%, 16% 100%)",
+                clipPath: "polygon(0 0, 100% 0, 100% 100%, 14% 100%)",
               }}
             >
-              <div className="flex items-center gap-2 mb-1">
-                <span className="h-2 w-2 rounded-full bg-[#10B981]" />
-                <span className="text-[11px] font-extrabold uppercase tracking-[0.14em] text-[#DBEAFE]">
-                  India · Batting
-                </span>
+              <IndiaFlag className="pointer-events-none absolute inset-0 h-full w-full" />
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-0"
+                style={{
+                  background:
+                    "linear-gradient(105deg, rgba(13,17,23,0.08) 0%, rgba(13,17,23,0.28) 40%, rgba(13,17,23,0.9) 78%, rgba(13,17,23,0.97) 100%)",
+                }}
+              />
+              <div className="relative z-10 text-right">
+                <div className="inline-flex items-center justify-end gap-1.5 mb-0.5">
+                  <span className="h-1.5 w-1.5 rounded-full bg-[#34D399]" />
+                  <span className="text-[10px] font-bold uppercase tracking-[0.14em] text-[#E2E8F0] drop-shadow-[0_1px_2px_rgba(0,0,0,0.9)]">
+                    India
+                  </span>
+                </div>
+                <p className="text-2xl lg:text-3xl font-extrabold tracking-tight tabular-nums leading-none text-white drop-shadow-[0_2px_6px_rgba(0,0,0,0.85)]">
+                  164/4
+                </p>
+                <p className="mt-1 text-[11px] font-semibold text-[#94A3B8] tabular-nums">
+                  16.4 ov · 9.84
+                </p>
               </div>
-              <p className="text-3xl lg:text-4xl font-extrabold tracking-tight tabular-nums leading-none">
-                164/4
-              </p>
-              <p className="mt-1.5 text-xs font-semibold text-[#DBEAFE] tabular-nums">
-                16.4 ov · CRR 9.84
-              </p>
             </div>
 
-            <div className="relative z-10 w-full md:w-[390px] lg:w-[440px] shrink-0 rounded-lg bg-[#0F172A] border-2 border-white/25 overflow-hidden">
-              <div className="h-1.5 w-full flex">
-                <span className="flex-1 bg-[#3B82F6]" />
-                <span className="flex-1 bg-[#10B981]" />
-                <span className="w-1/4 bg-[#F59E0B]" />
-              </div>
+            <div className="relative z-10 w-full md:w-[330px] lg:w-[360px] shrink-0 rounded-xl bg-[#0D1117]/95 backdrop-blur-md border border-white/25 overflow-hidden shadow-[0_20px_50px_-14px_rgba(0,0,0,0.75)]">
+              <div className="h-[3px] w-full bg-gradient-to-r from-[#38BDF8] via-white/80 to-[#FBBF24]" />
 
-              <div className="px-5 py-3 border-b border-white/10 flex items-center justify-between gap-2">
-                <span className="inline-flex items-center gap-2 text-[11px] font-bold uppercase tracking-[0.14em] text-[#E5E7EB]">
-                  <span className="h-2 w-2 rounded-full bg-[#10B981]" />
-                  3rd T20I · IND vs AUS
+              <div className="px-4 py-2 border-b border-white/10 flex items-center justify-between gap-2 bg-white/[0.02]">
+                <span className="inline-flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-[0.14em] text-[#E2E8F0]">
+                  <span className="h-1.5 w-1.5 rounded-full bg-[#10B981] animate-pulse" />
+                  3rd T20I · Final
                 </span>
-                <span className="rounded-full bg-[#F59E0B] px-2.5 py-0.5 text-[10px] font-extrabold uppercase tracking-wider text-[#111827]">
-                  Demo Data
+                <span className="rounded-full bg-white/10 border border-white/15 px-2 py-0.5 text-[9px] font-bold uppercase tracking-wider text-[#FCD34D]">
+                  Demo
                 </span>
               </div>
 
-              <div className="grid grid-cols-2 divide-x divide-white/10 md:hidden border-b border-white/10">
-                <div className="px-4 py-3 bg-[#2563EB]/25">
-                  <p className="text-[10px] font-bold uppercase tracking-wider text-[#93C5FD]">
-                    IND · 16.4 ov
-                  </p>
-                  <p className="text-2xl font-extrabold tabular-nums">164/4</p>
+              <div className="grid grid-cols-2 divide-x divide-white/15 md:hidden border-b border-white/10">
+                <div className="relative overflow-hidden px-3.5 py-2.5 bg-[#0D1117]">
+                  <IndiaFlag className="pointer-events-none absolute inset-0 h-full w-full" />
+                  <div
+                    aria-hidden="true"
+                    className="pointer-events-none absolute inset-0"
+                    style={{
+                      background:
+                        "linear-gradient(120deg, rgba(13,17,23,0.14) 0%, rgba(13,17,23,0.82) 68%)",
+                    }}
+                  />
+                  <div className="relative z-10 text-right">
+                    <p className="text-[10px] font-bold uppercase tracking-wider text-[#E2E8F0] drop-shadow-[0_1px_2px_rgba(0,0,0,0.9)]">
+                      IND · 16.4
+                    </p>
+                    <p className="text-xl font-extrabold tabular-nums text-white drop-shadow-[0_2px_4px_rgba(0,0,0,0.9)]">
+                      164/4
+                    </p>
+                  </div>
                 </div>
-                <div className="px-4 py-3 bg-[#F59E0B]/15 text-right">
-                  <p className="text-[10px] font-bold uppercase tracking-wider text-[#FCD34D]">
-                    AUS · 20.0 ov
-                  </p>
-                  <p className="text-2xl font-extrabold tabular-nums">182/6</p>
+                <div className="relative overflow-hidden px-3.5 py-2.5 bg-[#0D1117]">
+                  <AustraliaFlag className="pointer-events-none absolute inset-0 h-full w-full" />
+                  <div
+                    aria-hidden="true"
+                    className="pointer-events-none absolute inset-0"
+                    style={{
+                      background:
+                        "linear-gradient(240deg, rgba(13,17,23,0.14) 0%, rgba(13,17,23,0.82) 68%)",
+                    }}
+                  />
+                  <div className="relative z-10 text-left">
+                    <p className="text-[10px] font-bold uppercase tracking-wider text-[#FCD34D] drop-shadow-[0_1px_2px_rgba(0,0,0,0.9)]">
+                      AUS · 20.0
+                    </p>
+                    <p className="text-xl font-extrabold tabular-nums text-white drop-shadow-[0_2px_4px_rgba(0,0,0,0.9)]">
+                      182/6
+                    </p>
+                  </div>
                 </div>
               </div>
 
-              <div className="px-5 py-4 text-center">
-                <p className="text-base sm:text-lg font-extrabold tracking-tight text-white">
-                  India need{" "}
-                  <span className="text-[#F59E0B] tabular-nums">19 runs</span>{" "}
-                  in{" "}
-                  <span className="text-[#10B981] tabular-nums">20 balls</span>
-                </p>
-                <p className="mt-0.5 text-[11px] font-bold uppercase tracking-[0.14em] text-[#94A3B8] tabular-nums">
-                  Required Rate 5.70 · Current 9.84
-                </p>
-
-                <div className="mt-3.5">
-                  <div className="flex items-center justify-between text-[10px] font-bold uppercase tracking-[0.12em] text-[#CBD5E1] mb-1.5 tabular-nums">
-                    <span>IND 89%</span>
-                    <span>AUS 11%</span>
+              <div className="relative px-4 pt-3 pb-3">
+                <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-2.5">
+                  <div className="rounded-lg bg-white/[0.04] border border-white/10 py-2 px-2 text-center">
+                    <p className="text-2xl font-extrabold tracking-tight tabular-nums text-white leading-none">
+                      19
+                    </p>
+                    <p className="mt-1 text-[9px] font-bold uppercase tracking-[0.12em] text-[#94A3B8]">
+                      Runs Need
+                    </p>
                   </div>
-                  <div className="h-2 w-full rounded-sm bg-[#F59E0B] overflow-hidden flex">
-                    <div className="h-full w-[89%] bg-[#3B82F6]" />
+
+                  <span className="h-8 w-8 rounded-full bg-[#161B22] text-white text-[9px] font-black tracking-[0.12em] flex items-center justify-center border border-white/25">
+                    VS
+                  </span>
+
+                  <div className="rounded-lg bg-white/[0.04] border border-white/10 py-2 px-2 text-center">
+                    <p className="text-2xl font-extrabold tracking-tight tabular-nums text-white leading-none">
+                      20
+                    </p>
+                    <p className="mt-1 text-[9px] font-bold uppercase tracking-[0.12em] text-[#94A3B8]">
+                      Balls Left
+                    </p>
+                  </div>
+                </div>
+
+                <div className="mt-3">
+                  <div className="flex items-center justify-between text-[9px] font-bold uppercase tracking-[0.12em] mb-1 tabular-nums">
+                    <span className="text-[#7DD3FC]">IND 89%</span>
+                    <span className="text-[#64748B]">RRR 5.70</span>
+                    <span className="text-[#FCD34D]">11% AUS</span>
+                  </div>
+                  <div className="h-1.5 w-full rounded-full bg-white/10 flex overflow-hidden">
+                    <div className="h-full w-[89%] bg-[#38BDF8]" />
+                    <div className="h-full w-[11%] bg-[#FBBF24]" />
                   </div>
                 </div>
               </div>
 
-              <div className="px-5 pb-4 pt-3 border-t border-white/10 bg-[#0B1220]">
-                <div className="flex items-center justify-between mb-2">
-                  <span className="inline-flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-[0.12em] text-[#94A3B8]">
-                    <Activity className="h-3.5 w-3.5 text-[#10B981]" strokeWidth={2} />
-                    Recent · Over 16
+              <div className="px-4 pb-3 pt-2.5 border-t border-white/10 bg-[#080B10]">
+                <div className="flex items-center justify-between mb-1.5">
+                  <span className="inline-flex items-center gap-1 text-[9px] font-bold uppercase tracking-[0.12em] text-[#94A3B8]">
+                    <Activity className="h-3 w-3 text-[#34D399]" strokeWidth={2} />
+                    Over 16
                   </span>
-                  <span className="text-[10px] font-bold uppercase tracking-wider text-[#64748B]">
-                    Ball-by-Ball
+                  <span className="text-[9px] font-bold uppercase tracking-wider text-[#CBD5E1] tabular-nums">
+                    13R · 1W
                   </span>
                 </div>
-                <div className="grid grid-cols-6 gap-2">
+                <div className="grid grid-cols-6 gap-1.5">
                   {DELIVERIES.map((d) => (
                     <span
                       key={d.id}
-                      className={`h-9 rounded-md flex items-center justify-center text-sm font-extrabold tabular-nums ${d.cls}`}
+                      className={`h-7 rounded-full flex items-center justify-center text-xs font-extrabold tabular-nums transition-transform duration-150 hover:scale-110 ${d.cls}`}
                     >
                       {d.val}
                     </span>
@@ -138,20 +228,31 @@ export default function Hero() {
             </div>
 
             <div
-              className="hidden md:flex flex-col justify-center items-end bg-[#F59E0B] text-[#111827] pr-12 pl-7 lg:pr-16 lg:pl-9 py-5 min-w-[205px] lg:min-w-[245px] -ml-2 z-0 border-y-2 border-r-2 border-white/25"
+              className="relative overflow-hidden hidden md:flex flex-col justify-center items-start bg-[#0D1117] text-white pr-10 pl-6 lg:pr-12 lg:pl-7 py-3.5 min-w-[195px] lg:min-w-[225px] -ml-2 z-0 border-y border-r border-white/25"
               style={{
-                clipPath: "polygon(0 0, 100% 0, 84% 100%, 0 100%)",
+                clipPath: "polygon(0 0, 100% 0, 86% 100%, 0 100%)",
               }}
             >
-              <span className="text-[11px] font-extrabold uppercase tracking-[0.14em] text-[#78350F] mb-1">
-                Australia · 1st Inn
-              </span>
-              <p className="text-3xl lg:text-4xl font-extrabold tracking-tight tabular-nums leading-none">
-                182/6
-              </p>
-              <p className="mt-1.5 text-xs font-bold text-[#78350F] tabular-nums">
-                20.0 ov · Target 183
-              </p>
+              <AustraliaFlag className="pointer-events-none absolute inset-0 h-full w-full" />
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-0"
+                style={{
+                  background:
+                    "linear-gradient(255deg, rgba(13,17,23,0.08) 0%, rgba(13,17,23,0.28) 40%, rgba(13,17,23,0.9) 78%, rgba(13,17,23,0.97) 100%)",
+                }}
+              />
+              <div className="relative z-10 text-left">
+                <span className="text-[10px] font-bold uppercase tracking-[0.14em] text-[#FCD34D] block mb-0.5 drop-shadow-[0_1px_2px_rgba(0,0,0,0.9)]">
+                  Australia
+                </span>
+                <p className="text-2xl lg:text-3xl font-extrabold tracking-tight tabular-nums leading-none text-white drop-shadow-[0_2px_6px_rgba(0,0,0,0.85)]">
+                  182/6
+                </p>
+                <p className="mt-1 text-[11px] font-semibold text-[#94A3B8] tabular-nums">
+                  20.0 ov · Tgt 183
+                </p>
+              </div>
             </div>
           </div>
         </motion.div>
@@ -160,11 +261,11 @@ export default function Hero() {
           initial={{ opacity: 0, y: 18 }}
           animate={{ opacity: 1, y: 0 }}
           transition={{ duration: 0.5, delay: 0.12, ease: "easeOut" }}
-          className="mt-10 md:mt-12 text-center max-w-3xl flex flex-col items-center gap-5"
+          className="mt-6 md:mt-7 text-center max-w-3xl flex flex-col items-center gap-4"
         >
           <h1 className="text-4xl sm:text-5xl md:text-6xl font-extrabold leading-[0.98] tracking-[-0.04em] text-white">
             EVERY BALL. EVERY{" "}
-            <span className="text-[#3B82F6]">MOMENT.</span> EVERY FAN.
+            <span className="text-[#60A5FA]">MOMENT.</span> EVERY FAN.
           </h1>
 
           <p className="max-w-xl text-base sm:text-lg leading-relaxed text-[#E2E8F0]">

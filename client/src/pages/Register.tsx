@@ -56,8 +56,8 @@ export default function Register() {
   };
 
   return (
-    <main className="min-h-screen w-full bg-[#F3F4F6] grid grid-cols-1 lg:grid-cols-[55%_45%]">
-      <div className="relative flex flex-col items-center justify-center px-4 py-10 sm:px-8 lg:px-10 bg-white border-r border-[#E5E7EB]">
+    <main className="min-h-screen lg:h-screen lg:overflow-hidden w-full bg-[#F3F4F6] grid grid-cols-1 lg:grid-cols-[55%_45%]">
+      <div className="relative flex flex-col items-center justify-center px-4 py-10 sm:px-8 lg:px-10 lg:py-6 bg-white border-r border-[#E5E7EB] lg:overflow-y-auto">
         <Link
           to="/"
           className="hidden lg:inline-flex absolute top-7 left-7 z-20 items-center gap-2 rounded-xl bg-white border border-[#E5E7EB] px-4 py-2 text-sm font-semibold text-[#111827] shadow-sm hover:bg-[#111827] hover:text-white hover:border-[#111827] transition-colors"
@@ -246,7 +246,7 @@ export default function Register() {
           </div>
         </motion.div>
       </div>
-      <div className="relative hidden lg:flex flex-col justify-between bg-[#F0F6FF] overflow-hidden min-h-screen p-8 xl:p-10">
+      <div className="relative hidden lg:flex flex-col justify-between bg-[#F0F6FF] overflow-hidden h-full min-h-0 p-7 xl:p-10">
         <div
           aria-hidden="true"
           className="pointer-events-none absolute inset-0"
@@ -263,12 +263,12 @@ export default function Register() {
           initial={{ opacity: 0, scale: 0.95, y: 12 }}
           animate={{ opacity: 1, scale: 1, y: 0 }}
           transition={{ duration: 0.5, ease: "easeOut" }}
-          className="relative z-10 my-auto py-4 flex items-center justify-center"
+          className="relative z-10 min-h-0 flex-1 py-4 flex items-center justify-center"
         >
           <img
             src="/register-hero.png"
             alt="Join the Krikbuzz cricket community"
-            className="w-full max-w-[560px] h-auto max-h-[62vh] object-contain select-none drop-shadow-[0_20px_32px_rgba(17,24,39,0.18)]"
+            className="max-h-full max-w-[520px] w-full h-auto object-contain select-none drop-shadow-[0_20px_32px_rgba(17,24,39,0.18)]"
           />
         </motion.div>
         <div className="relative z-10 flex items-end justify-between gap-6">

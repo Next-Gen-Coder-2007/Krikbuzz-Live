@@ -44,8 +44,8 @@ export default function Login() {
   };
 
   return (
-    <main className="min-h-screen w-full bg-[#F3F4F6] grid grid-cols-1 lg:grid-cols-2">
-      <div className="relative hidden lg:flex flex-col justify-between bg-[#F0F6FF] border-r border-[#E5E7EB] overflow-hidden min-h-screen p-10 xl:p-12">
+    <main className="min-h-screen lg:h-screen lg:overflow-hidden w-full bg-[#F3F4F6] grid grid-cols-1 lg:grid-cols-2">
+      <div className="relative hidden lg:flex flex-col justify-between bg-[#F0F6FF] border-r border-[#E5E7EB] overflow-hidden h-full min-h-0 p-7 xl:p-10">
         <div
           aria-hidden="true"
           className="pointer-events-none absolute inset-0"
@@ -71,12 +71,12 @@ export default function Login() {
           initial={{ opacity: 0, scale: 0.95, y: 12 }}
           animate={{ opacity: 1, scale: 1, y: 0 }}
           transition={{ duration: 0.5, ease: "easeOut" }}
-          className="relative z-10 my-auto py-4 flex items-center justify-center"
+          className="relative z-10 min-h-0 flex-1 py-4 flex items-center justify-center"
         >
           <img
             src="/login-hero.png"
             alt="Krikbuzz Live cricket celebration"
-            className="w-full max-w-[500px] h-auto max-h-[64vh] object-contain select-none drop-shadow-[0_20px_32px_rgba(17,24,39,0.18)]"
+            className="max-h-full max-w-[460px] w-full h-auto object-contain select-none drop-shadow-[0_20px_32px_rgba(17,24,39,0.18)]"
           />
         </motion.div>
         <div className="relative z-10 flex items-end justify-between gap-6">
@@ -95,7 +95,7 @@ export default function Login() {
           </div>
         </div>
       </div>
-      <div className="relative flex flex-col items-center justify-center px-4 py-10 sm:px-8 lg:px-12 bg-white">
+      <div className="relative flex flex-col items-center justify-center px-4 py-10 sm:px-8 lg:px-12 lg:py-6 bg-white lg:overflow-y-auto">
         <Link
           to="/"
           className="lg:hidden self-start mb-6 inline-flex items-center gap-2 rounded-md border border-[#E5E7EB] px-3.5 py-2 text-sm font-semibold text-[#111827] hover:bg-[#F3F4F6] transition-colors"
