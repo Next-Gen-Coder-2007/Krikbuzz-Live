@@ -182,3 +182,28 @@ export function getBallBadgeText(ball: LiveBall): string {
   if (ball.extras.type === "penalty") return `${ball.extras.penalty}P`;
   return String(ball.runsOffBat);
 }
+
+export type CommentaryType =
+  | "BALL_COMMENTARY"
+  | "OVER_SUMMARY"
+  | "WICKET_ANNOUNCEMENT"
+  | "BOUNDARY_ANNOUNCEMENT"
+  | "PARTNERSHIP_UPDATE"
+  | "INNINGS_SUMMARY"
+  | "MATCH_SITUATION"
+  | "MATCH_RESULT";
+
+export interface CommentaryItem {
+  id: string;
+  matchId: string;
+  innings: number;
+  over: number;
+  ball: number;
+  eventSequence: number;
+  type: CommentaryType;
+  commentary: string;
+  generatedBy: "gemini" | "fallback";
+  status: "pending" | "published" | "failed";
+  model: string | null;
+  createdAt: string;
+}

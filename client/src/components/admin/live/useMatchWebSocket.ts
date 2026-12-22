@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { LiveBall, LiveInnings } from "./types.ts";
+import type { CommentaryItem, LiveBall, LiveInnings } from "./types.ts";
 
 export type WsStatus = "disconnected" | "connecting" | "connected" | "reconnecting";
 
@@ -9,6 +9,7 @@ interface UseMatchWebSocketOptions {
   matchId: string | null;
   onBall: (ball: LiveBall, innings?: LiveInnings, isReplay?: boolean) => void;
   onInningsUpdate: (innings: LiveInnings) => void;
+  onCommentary?: (item: CommentaryItem) => void;
   onSnapshot?: (innings: LiveInnings[], lastSequence: number, cycleId?: string) => void;
   onReset?: (cycleId: string) => void;
   onResyncRequired?: (latestSequence: number) => void;
@@ -37,6 +38,7 @@ export function useMatchWebSocket({
   matchId,
   onBall,
   onInningsUpdate,
+  onCommentary,
   onSnapshot,
   onReset,
   onResyncRequired,
@@ -50,6 +52,7 @@ export function useMatchWebSocket({
   const callbacksRef = useRef({
     onBall,
     onInningsUpdate,
+    onCommentary,
     onSnapshot,
     onReset,
     onResyncRequired,
@@ -58,6 +61,7 @@ export function useMatchWebSocket({
   callbacksRef.current = {
     onBall,
     onInningsUpdate,
+    onCommentary,
     onSnapshot,
     onReset,
     onResyncRequired,
@@ -124,6 +128,7 @@ export function useMatchWebSocket({
             latestSequence?: number;
             ball?: LiveBall;
             innings?: LiveInnings | LiveInnings[];
+            commentary?: CommentaryItem;
           };
 
           if (data.matchId && data.matchId !== subscribedMatchId) return;
@@ -180,6 +185,8 @@ export function useMatchWebSocket({
             !Array.isArray(data.innings)
           ) {
             callbacksRef.current.onInningsUpdate(data.innings);
+          } else if (data.type === "COMMENTARY_GENERATED" && data.commentary) {
+            callbacksRef.current.onCommentary?.(data.commentary);
           }
         } catch {
           // Ignore malformed payloads
