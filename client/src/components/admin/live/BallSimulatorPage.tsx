@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { Play, RefreshCw, RotateCcw, Square, Wifi, WifiOff } from "lucide-react";
+import { Play, RefreshCw, Square } from "lucide-react";
 import { api, getApiErrorMessage } from "../../../api/client.ts";
 import { useMessage } from "../../../context/MessageContext.tsx";
 import Loader from "../../Loader.tsx";
@@ -53,12 +53,11 @@ export default function BallSimulatorPage() {
 
   const refreshMatchData = useCallback(async (matchId: string) => {
     try {
-      const [innRes, ballsRes, scRes] = await Promise.all([
-        api.get<{ innings: LiveInnings[] }>(`/matches/${matchId}/innings`),
+      const [ballsRes, scRes] = await Promise.all([
         api.get<{ balls: LiveBall[] }>(`/matches/${matchId}/balls?limit=24&order=desc`),
         api.get<MatchScorecard>(`/matches/${matchId}/scorecard`),
       ]);
-      setInningsList(innRes.data.innings);
+      setInningsList(scRes.data.innings);
       setRecentBalls(ballsRes.data.balls);
       setScorecard(scRes.data);
     } catch {
@@ -109,7 +108,7 @@ export default function BallSimulatorPage() {
     });
   }, []);
 
-  const { status: wsStatus } = useMatchWebSocket({
+  useMatchWebSocket({
     matchId: simStatus?.matchId ?? null,
     onBall: handleWsBall,
     onInningsUpdate: handleWsInningsUpdate,
@@ -140,23 +139,6 @@ export default function BallSimulatorPage() {
       showSuccess("Demo match simulator stopped.");
     } catch (err) {
       showError(getApiErrorMessage(err, "Failed to stop simulator."));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleRestart = async () => {
-    setBusy(true);
-    try {
-      const { data } = await api.post<SimulatorStatus>("/simulator/restart", { intervalMs });
-      setSimStatus(data);
-      setRecentBalls([]);
-      setInningsList([]);
-      setScorecard(null);
-      if (data.matchId) void refreshMatchData(data.matchId);
-      showSuccess("Demo match reset and simulator restarted.");
-    } catch (err) {
-      showError(getApiErrorMessage(err, "Failed to restart simulator."));
     } finally {
       setBusy(false);
     }
@@ -214,21 +196,6 @@ export default function BallSimulatorPage() {
             />
             {simStatus?.running ? "Running" : "Stopped"}
           </span>
-
-          <span
-            className={`inline-flex h-9 items-center gap-1.5 rounded-full border px-3 text-xs font-bold ${
-              wsStatus === "connected"
-                ? "border-[#BFDBFE] bg-[#EFF6FF] text-[#1D4ED8]"
-                : "border-[#FCD34D] bg-[#FFFBEB] text-[#B45309]"
-            }`}
-          >
-            {wsStatus === "connected" ? (
-              <Wifi className="h-3.5 w-3.5" strokeWidth={2.25} />
-            ) : (
-              <WifiOff className="h-3.5 w-3.5" strokeWidth={2.25} />
-            )}
-            {wsStatus === "connected" ? "WS Live" : "Idle"}
-          </span>
         </div>
       </header>
 
@@ -274,16 +241,6 @@ export default function BallSimulatorPage() {
             >
               <Square className="h-4 w-4" strokeWidth={2.5} />
               Stop
-            </button>
-
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => void handleRestart()}
-              className="inline-flex h-10 items-center gap-2 rounded-lg border border-[#CBD5E1] bg-white px-4 text-sm font-bold text-[#111827] hover:bg-[#F8FAFC] disabled:opacity-45 cursor-pointer"
-            >
-              <RotateCcw className="h-4 w-4" strokeWidth={2.25} />
-              Reset &amp; Restart
             </button>
 
             <button

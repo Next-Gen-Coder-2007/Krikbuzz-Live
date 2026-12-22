@@ -139,18 +139,17 @@ export default function Dashboard() {
     async (matchId: string) => {
       setLoadingMatchState(true);
       try {
-        const [innRes, ballsRes, scRes] = await Promise.all([
-          api.get<{ innings: LiveInnings[] }>(`/matches/${matchId}/innings`),
+        const [ballsRes, scRes] = await Promise.all([
           api.get<{ balls: LiveBall[] }>(`/matches/${matchId}/balls?limit=30&order=desc`),
           api.get<MatchScorecard>(`/matches/${matchId}/scorecard`),
         ]);
-        setInningsList(innRes.data.innings);
+        setInningsList(scRes.data.innings);
         setRecentBalls(ballsRes.data.balls);
         setScorecard(scRes.data);
 
         const active =
-          innRes.data.innings.find((i) => i.status === "in_progress") ??
-          innRes.data.innings[innRes.data.innings.length - 1] ??
+          scRes.data.innings.find((i) => i.status === "in_progress") ??
+          scRes.data.innings[scRes.data.innings.length - 1] ??
           null;
         setSelectedInningsNumber(active?.inningsNumber ?? null);
 

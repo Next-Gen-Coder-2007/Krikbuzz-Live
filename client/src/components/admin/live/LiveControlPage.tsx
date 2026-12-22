@@ -73,12 +73,11 @@ export default function LiveControlPage() {
   const refreshMatchData = useCallback(async (matchId: string) => {
     setLoadingState(true);
     try {
-      const [innRes, ballsRes, scRes] = await Promise.all([
-        api.get<{ innings: LiveInnings[] }>(`/matches/${matchId}/innings`),
+      const [ballsRes, scRes] = await Promise.all([
         api.get<{ balls: LiveBall[] }>(`/matches/${matchId}/balls?limit=30&order=desc`),
         api.get<MatchScorecard>(`/matches/${matchId}/scorecard`),
       ]);
-      setInningsList(innRes.data.innings);
+      setInningsList(scRes.data.innings);
       setRecentBalls(ballsRes.data.balls);
       setScorecard(scRes.data);
       const maxSeq = ballsRes.data.balls.reduce((m, b) => Math.max(m, b.sequence), 0);
