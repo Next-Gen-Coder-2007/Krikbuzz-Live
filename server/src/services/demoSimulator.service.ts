@@ -3,6 +3,7 @@ import mongoose from "mongoose";
 import { Ball } from "../models/ball.model.js";
 import { Innings } from "../models/innings.model.js";
 import { Match } from "../models/match.model.js";
+import { OverLock } from "../models/overLock.model.js";
 import { Player } from "../models/player.model.js";
 import { Team } from "../models/team.model.js";
 import { User } from "../models/user.model.js";
@@ -314,6 +315,7 @@ async function resetDemoMatchData(matchId: string, randomizeTeams = true): Promi
       // Execute sequentially: MongoDB replica-set transactions forbid concurrent ops on the same session
       await Ball.deleteMany({ matchId: matchObjectId }, { session });
       await Innings.deleteMany({ matchId: matchObjectId }, { session });
+      await OverLock.deleteMany({ matchId: matchObjectId }, { session });
       await deleteCommentaryForMatch(matchObjectId, session);
       await Match.updateOne(
         { _id: matchObjectId },

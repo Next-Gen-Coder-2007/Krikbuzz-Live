@@ -4,6 +4,13 @@ import { WebSocket, WebSocketServer } from "ws";
 import { Ball } from "../models/ball.model.js";
 import { Innings } from "../models/innings.model.js";
 import { formatBall, formatInnings } from "../services/scoring.service.js";
+import {
+  initRedis,
+  isRedisReady,
+  publishMatchEvent,
+  subscribeMatchChannel,
+  unsubscribeMatchChannel,
+} from "../config/redis.js";
 
 type ClientSyncState = "synchronizing" | "live";
 
@@ -25,12 +32,19 @@ interface MatchClient {
 const rooms = new Map<string, Set<MatchClient>>();
 const matchCycles = new Map<string, string>();
 const ipConnections = new Map<string, number>();
+function getPositiveIntEnv(name: string, fallback: number): number {
+  const raw = process.env[name];
+  if (!raw) return fallback;
+  const parsed = Number.parseInt(raw, 10);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
+}
+
 const MAX_REPLAY_BALLS = 2000;
 const REPLAY_CHUNK_SIZE = 100;
 const MAX_SYNC_BUFFER = 500;
 const MAX_WS_PAYLOAD_BYTES = 4096;
-const MAX_CONNECTIONS_PER_IP = 20;
-const MAX_TOTAL_CONNECTIONS = 1000;
+const MAX_CONNECTIONS_PER_IP = getPositiveIntEnv("WS_MAX_CONNECTIONS_PER_IP", 100);
+const MAX_TOTAL_CONNECTIONS = getPositiveIntEnv("WS_MAX_TOTAL_CONNECTIONS", 10_000);
 const HEARTBEAT_INTERVAL_MS = 30_000;
 let totalConnections = 0;
 
@@ -38,6 +52,9 @@ export function getWebSocketStats() {
   return {
     totalConnections,
     activeRooms: rooms.size,
+    maxTotalConnections: MAX_TOTAL_CONNECTIONS,
+    maxConnectionsPerIp: MAX_CONNECTIONS_PER_IP,
+    redisPubSubReady: isRedisReady(),
   };
 }
 
@@ -57,6 +74,7 @@ export function getMatchCycleId(matchId: string): string | null {
 
 function addClientToRoom(client: MatchClient): void {
   let room = rooms.get(client.matchId);
+  const isNewRoom = !room;
   if (!room) {
     room = new Set<MatchClient>();
     rooms.set(client.matchId, room);
@@ -64,6 +82,9 @@ function addClientToRoom(client: MatchClient): void {
   room.add(client);
   totalConnections += 1;
   ipConnections.set(client.ip, (ipConnections.get(client.ip) ?? 0) + 1);
+  if (isNewRoom) {
+    void subscribeMatchChannel(client.matchId);
+  }
 }
 
 function removeClientFromRoom(client: MatchClient): void {
@@ -79,6 +100,7 @@ function removeClientFromRoom(client: MatchClient): void {
   }
   if (room.size === 0) {
     rooms.delete(client.matchId);
+    void unsubscribeMatchChannel(client.matchId);
   }
 }
 
@@ -88,7 +110,7 @@ function safeSend(ws: WebSocket, payload: unknown): void {
   }
 }
 
-function broadcastToMatch(
+function deliverToLocalRoom(
   matchId: string,
   payload: Record<string, unknown>,
   sequence: number | null = null,
@@ -116,6 +138,16 @@ function broadcastToMatch(
     }
     client.ws.send(serialized);
   }
+}
+
+function broadcastToMatch(
+  matchId: string,
+  payload: Record<string, unknown>,
+  sequence: number | null = null,
+): void {
+  deliverToLocalRoom(matchId, payload, sequence);
+  // Fan out across all other backend instances when Redis pub/sub is configured
+  publishMatchEvent(matchId, payload, sequence);
 }
 
 export function broadcastBallRecorded(
@@ -219,6 +251,11 @@ export function attachMatchWebSocket(
   httpServer: HttpServer,
   allowedOrigins?: string[],
 ): WebSocketServer {
+  // Enable cross-instance Redis pub/sub fan-out if REDIS_URL is configured
+  initRedis((envelope) => {
+    deliverToLocalRoom(envelope.matchId, envelope.payload, envelope.sequence);
+  });
+
   const wss = new WebSocketServer({
     server: httpServer,
     path: "/ws",

@@ -9,6 +9,7 @@ import { User } from "../models/user.model.js";
 import { resolveMatchIdOrDemo } from "../services/demoSimulator.service.js";
 import { moderateChatMessageWithGemini } from "../services/gemini.service.js";
 import { broadcastChatMessage } from "../websocket/matchSocket.js";
+import { checkRedisChatRateLimit } from "../config/redis.js";
 
 // Per-user + per-match sliding-window rate limiter: max 5 messages per 10 seconds
 // (Use Redis INCR/EXPIRE or sorted set when scaling to multiple backend instances)
@@ -94,8 +95,14 @@ async function handleModeratedChatPost(
 ): Promise<void> {
   const matchKey = matchObjectId ? matchObjectId.toString() : "global";
 
-  // 1. Per-user & per-match rate limit (5 messages per 10 seconds)
-  const rate = checkChatRateLimit(user.id, matchKey);
+  // 1. Per-user & per-match rate limit (5 messages per 10 seconds — Redis when available, in-memory fallback)
+  const redisRate = await checkRedisChatRateLimit(
+    user.id,
+    matchKey,
+    CHAT_RATE_LIMIT_MAX,
+    CHAT_RATE_LIMIT_WINDOW_MS,
+  );
+  const rate = redisRate ?? checkChatRateLimit(user.id, matchKey);
   if (!rate.allowed) {
     res.setHeader("Retry-After", String(rate.retryAfterSeconds));
     res.status(429).json({

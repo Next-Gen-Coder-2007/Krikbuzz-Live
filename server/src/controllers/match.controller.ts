@@ -11,6 +11,7 @@ import {
 } from "../models/match.model.js";
 import { Player } from "../models/player.model.js";
 import { Team } from "../models/team.model.js";
+import { OverLock } from "../models/overLock.model.js";
 import { deleteCommentaryForMatch } from "../services/commentary.service.js";
 
 const playingXIEntrySchema = z.object({
@@ -595,6 +596,7 @@ export const deleteMatch: RequestHandler = async (req, res) => {
       // Execute sequentially: MongoDB replica-set transactions forbid concurrent ops on the same session
       await Ball.deleteMany({ matchId: matchObjectId }, { session });
       await Innings.deleteMany({ matchId: matchObjectId }, { session });
+      await OverLock.deleteMany({ matchId: matchObjectId }, { session });
       await deleteCommentaryForMatch(matchObjectId, session);
       await Match.deleteOne({ _id: matchObjectId }, { session });
       deletedId = id;

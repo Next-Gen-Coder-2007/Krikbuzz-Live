@@ -2,6 +2,7 @@ import mongoose from "mongoose";
 import { Ball } from "../models/ball.model.js";
 import { Innings } from "../models/innings.model.js";
 import { Match } from "../models/match.model.js";
+import { OverLock } from "../models/overLock.model.js";
 import {
   PREDICTION_BUCKETS,
   Prediction,
@@ -102,7 +103,47 @@ export async function submitPrediction(
         );
       }
 
-      // Predictions lock atomically the moment ANY delivery is recorded in that over
+      // Acquire a write lock on the shared OverLock document for (matchId, inningsNumber, over).
+      // Because `recordDelivery()` also writes to this exact document, MongoDB serializes both
+      // transactions via WriteConflict rather than letting a prediction race past the first ball.
+      let overLockDoc;
+      try {
+        overLockDoc = await OverLock.findOneAndUpdate(
+          {
+            matchId: matchObjectId,
+            inningsNumber: input.inningsNumber,
+            over: input.over,
+            locked: false,
+          },
+          {
+            $inc: { version: 1 },
+            $setOnInsert: {
+              matchId: matchObjectId,
+              inningsNumber: input.inningsNumber,
+              over: input.over,
+              locked: false,
+            },
+          },
+          { upsert: true, session, returnDocument: "after" },
+        );
+      } catch (lockErr: unknown) {
+        if ((lockErr as { code?: number })?.code === 11000) {
+          throw new ScoringRuleError(
+            `Predictions for Over ${input.over + 1} are locked because the over has already started.`,
+            409,
+          );
+        }
+        throw lockErr;
+      }
+
+      if (!overLockDoc || overLockDoc.locked) {
+        throw new ScoringRuleError(
+          `Predictions for Over ${input.over + 1} are locked because the over has already started.`,
+          409,
+        );
+      }
+
+      // Double-check legacy balls recorded before OverLock existed
       const overStarted = await Ball.exists({
         matchId: matchObjectId,
         inningsNumber: input.inningsNumber,

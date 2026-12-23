@@ -18,6 +18,7 @@ export interface ChatMessageItem {
 
 interface UseMatchWebSocketOptions {
   matchId: string | null;
+  ready?: boolean;
   onBall: (ball: LiveBall, innings?: LiveInnings, isReplay?: boolean) => void;
   onInningsUpdate: (innings: LiveInnings) => void;
   onCommentary?: (item: CommentaryItem) => void;
@@ -50,6 +51,7 @@ function addBoundedSeq(set: Set<number>, seq: number): void {
 
 export function useMatchWebSocket({
   matchId,
+  ready = true,
   onBall,
   onInningsUpdate,
   onCommentary,
@@ -91,13 +93,16 @@ export function useMatchWebSocket({
   };
   activeMatchIdRef.current = matchId;
 
+  // Reset sequence tracking only when switching to a different match
   useEffect(() => {
     lastSeqRef.current = 0;
     cycleIdRef.current = null;
     seenSeqRef.current = new Set();
     retryCountRef.current = 0;
+  }, [matchId]);
 
-    if (!matchId) {
+  useEffect(() => {
+    if (!matchId || !ready) {
       setStatus("disconnected");
       return;
     }
@@ -252,7 +257,7 @@ export function useMatchWebSocket({
       }
       setStatus("disconnected");
     };
-  }, [matchId]);
+  }, [matchId, ready]);
 
   const setLastSequence = useCallback((seq: number) => {
     if (seq > lastSeqRef.current) {

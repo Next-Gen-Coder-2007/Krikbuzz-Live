@@ -6,6 +6,7 @@ import {
   type InningsEndReason,
 } from "../models/innings.model.js";
 import { Match } from "../models/match.model.js";
+import { OverLock } from "../models/overLock.model.js";
 import { Player } from "../models/player.model.js";
 import { Team } from "../models/team.model.js";
 import {
@@ -457,6 +458,26 @@ export async function recordDelivery(
           },
         ],
         { session },
+      );
+
+      // Atomically lock this over's shared OverLock document inside the scoring transaction
+      // so concurrent `submitPrediction()` transactions serialize cleanly via WriteConflict.
+      await OverLock.findOneAndUpdate(
+        {
+          matchId: matchObjectId,
+          inningsNumber,
+          over: outcome.over,
+        },
+        {
+          $set: { locked: true, lockedAt: new Date() },
+          $inc: { version: 1 },
+          $setOnInsert: {
+            matchId: matchObjectId,
+            inningsNumber,
+            over: outcome.over,
+          },
+        },
+        { upsert: true, session, returnDocument: "after" },
       );
 
       // Optimistic version check ensures two concurrent requests cannot overwrite each other

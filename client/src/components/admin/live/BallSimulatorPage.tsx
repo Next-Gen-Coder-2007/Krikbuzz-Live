@@ -207,7 +207,7 @@ export default function BallSimulatorPage() {
     };
   }, [simStatus?.matchId, selectedInningsNumber]);
 
-  const handleWsBall = useCallback((ball: LiveBall, updatedInnings?: LiveInnings) => {
+  const handleWsBall = useCallback((ball: LiveBall, updatedInnings?: LiveInnings, isReplay = false) => {
     const rememberPlayer = (p: unknown) => {
       if (p && typeof p === "object") {
         const obj = p as { _id?: string; id?: string; displayName?: string; fullName?: string };
@@ -222,12 +222,19 @@ export default function BallSimulatorPage() {
     rememberPlayer(ball.wicket?.playerOut);
     rememberPlayer(ball.wicket?.fielder);
 
+    let wasNew = false;
     setRecentBalls((prev) => {
-      if (ball.sequence === 1) return [ball];
+      if (ball.sequence === 1 && !isReplay) {
+        wasNew = true;
+        return [ball];
+      }
       if (prev.some((b) => b.sequence === ball.sequence)) return prev;
+      wasNew = true;
       return [ball, ...prev].sort((a, b) => b.sequence - a.sequence);
     });
-    setTotalBallsInInnings((prev) => prev + 1);
+    if (wasNew) {
+      setTotalBallsInInnings((prev) => prev + 1);
+    }
     if (updatedInnings) {
       setInningsList((prev) => {
         const idx = prev.findIndex((i) => i.id === updatedInnings.id);
@@ -241,8 +248,14 @@ export default function BallSimulatorPage() {
       }
     }
     setScorecard((prev) => {
+      if (!prev) return prev;
+      const maxScorecardSeq = prev.innings.reduce(
+        (max, inn) => Math.max(max, inn.lastBallSequence ?? 0),
+        0,
+      );
+      if (isReplay && ball.sequence <= maxScorecardSeq) return prev;
       const lookup = (id: string) => playerNamesRef.current.get(id) ?? "Unknown";
-      if (ball.sequence === 1 && prev && updatedInnings) {
+      if (ball.sequence === 1 && !isReplay && updatedInnings) {
         return applyBallToScorecard({ ...prev, innings: [] }, ball, updatedInnings, lookup);
       }
       return applyBallToScorecard(prev, ball, updatedInnings, lookup);
@@ -315,12 +328,29 @@ export default function BallSimulatorPage() {
     },
     onReset: handleWsReset,
     onResyncRequired: () => {
-      if (activeMatchIdRef.current) {
-        void refreshMatchData(activeMatchIdRef.current).then((seqs) => {
-          if (seqs && seqs.length > 0) markSequencesSeen(seqs);
+      const matchId = activeMatchIdRef.current;
+      if (!matchId) return;
+      void Promise.all([
+        api.get<{ balls: LiveBall[] }>(`/matches/${matchId}/balls?since=0`),
+        api.get<MatchScorecard>(`/matches/${matchId}/scorecard`),
+      ])
+        .then(([replayRes, scRes]) => {
+          if (activeMatchIdRef.current !== matchId) return;
+          setInningsList(scRes.data.innings);
+          setScorecard(scRes.data);
+          setRecentBalls(
+            [...replayRes.data.balls].sort((a, b) => b.sequence - a.sequence),
+          );
+          setTotalBallsInInnings(replayRes.data.balls.length);
+          const seqs = replayRes.data.balls.map((b) => b.sequence);
+          if (seqs.length > 0) markSequencesSeen(seqs);
+        })
+        .catch(() => {
+          void refreshMatchData(matchId).then((seqs) => {
+            if (seqs && seqs.length > 0) markSequencesSeen(seqs);
+          });
         });
-        void fetchCommentary(activeMatchIdRef.current, 1, false);
-      }
+      void fetchCommentary(matchId, 1, false);
     },
   });
 

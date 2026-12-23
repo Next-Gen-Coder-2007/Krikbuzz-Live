@@ -104,11 +104,14 @@ export default function LiveControlPage() {
   }, [showError]);
 
   const handleWsBall = useCallback(
-    (ball: LiveBall, updatedInnings?: LiveInnings) => {
+    (ball: LiveBall, updatedInnings?: LiveInnings, isReplay = false) => {
+      let wasNew = false;
       setRecentBalls((prev) => {
         if (prev.some((b) => b.sequence === ball.sequence)) return prev;
+        wasNew = true;
         return [ball, ...prev].sort((a, b) => b.sequence - a.sequence).slice(0, 30);
       });
+      if (!wasNew && isReplay) return;
       if (updatedInnings) {
         setInningsList((prev) => {
           const idx = prev.findIndex((i) => i.id === updatedInnings.id);
@@ -118,11 +121,17 @@ export default function LiveControlPage() {
           return next;
         });
       }
-      setScorecard((prev) =>
-        applyBallToScorecard(prev, ball, updatedInnings, (id) =>
+      setScorecard((prev) => {
+        if (!prev) return prev;
+        const maxScorecardSeq = prev.innings.reduce(
+          (max, inn) => Math.max(max, inn.lastBallSequence ?? 0),
+          0,
+        );
+        if (isReplay && ball.sequence <= maxScorecardSeq) return prev;
+        return applyBallToScorecard(prev, ball, updatedInnings, (id) =>
           playerLookupRef.current(id),
-        ),
-      );
+        );
+      });
     },
     [],
   );

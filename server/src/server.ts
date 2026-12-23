@@ -23,6 +23,7 @@ import settingsRoutes from "./routes/settings.routes.js";
 import simulatorRoutes, { matchSimulateRouter } from "./routes/simulator.routes.js";
 import { attachMatchWebSocket } from "./websocket/matchSocket.js";
 import { stopDemoSimulator } from "./services/demoSimulator.service.js";
+import { closeRedisConnections } from "./config/redis.js";
 import { loadEnv } from "./config/env.js";
 import {
   apiRateLimiter,
@@ -87,7 +88,9 @@ attachMatchWebSocket(httpServer, env.corsOrigins);
 const shutdown = () => {
   stopDemoSimulator();
   httpServer.close(() => {
-    void mongoose.disconnect().finally(() => process.exit(0));
+    void Promise.allSettled([mongoose.disconnect(), closeRedisConnections()]).finally(() =>
+      process.exit(0),
+    );
   });
 };
 process.on("SIGINT", shutdown);

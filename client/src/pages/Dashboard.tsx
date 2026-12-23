@@ -89,6 +89,8 @@ export default function Dashboard() {
   const [loadingAllBalls, setLoadingAllBalls] = useState(false);
   const [scorecard, setScorecard] = useState<MatchScorecard | null>(null);
   const [loadingMatchState, setLoadingMatchState] = useState(false);
+  const [initialStateReady, setInitialStateReady] = useState(false);
+  const lastKnownSeqRef = useRef<number>(0);
 
   const [commentaryItems, setCommentaryItems] = useState<CommentaryItem[]>([]);
   const [commentaryPage, setCommentaryPage] = useState(1);
@@ -178,13 +180,26 @@ export default function Dashboard() {
         setTotalBallsInMatch(ballsRes.data.pagination?.total ?? ballsRes.data.balls.length);
         setScorecard(scRes.data);
 
+        const scorecardMaxSeq = scRes.data.innings.reduce(
+          (max, inn) => Math.max(max, inn.lastBallSequence ?? 0),
+          0,
+        );
+        const ballsMaxSeq = ballsRes.data.balls.reduce(
+          (max, b) => Math.max(max, b.sequence),
+          0,
+        );
+        lastKnownSeqRef.current = Math.max(lastKnownSeqRef.current, scorecardMaxSeq, ballsMaxSeq);
+
         const active =
           scRes.data.innings.find((i) => i.status === "in_progress") ??
           scRes.data.innings[scRes.data.innings.length - 1] ??
           null;
         setSelectedInningsNumber(active?.inningsNumber ?? null);
 
-        return ballsRes.data.balls.map((b) => b.sequence);
+        return {
+          seqs: ballsRes.data.balls.map((b) => b.sequence),
+          maxSeq: Math.max(scorecardMaxSeq, ballsMaxSeq),
+        };
       } catch (err) {
         if (activeMatchIdRef.current === matchId) {
           showError(getApiErrorMessage(err, "Failed to load match score."));
@@ -199,14 +214,68 @@ export default function Dashboard() {
     [showError],
   );
 
+  // Full sequence-based REST recovery when the server emits `resync_required`
+  const recoverMatchStateViaRest = useCallback(async (matchId: string) => {
+    try {
+      const since = lastKnownSeqRef.current;
+      const [replayRes, scRes] = await Promise.all([
+        api.get<{ balls: LiveBall[] }>(`/matches/${matchId}/balls?since=${since}`),
+        api.get<MatchScorecard>(`/matches/${matchId}/scorecard`),
+      ]);
+      if (activeMatchIdRef.current !== matchId) return null;
+
+      setInningsList(scRes.data.innings);
+      setScorecard(scRes.data);
+
+      const scorecardMaxSeq = scRes.data.innings.reduce(
+        (max, inn) => Math.max(max, inn.lastBallSequence ?? 0),
+        0,
+      );
+      const replayMaxSeq = replayRes.data.balls.reduce(
+        (max, b) => Math.max(max, b.sequence),
+        0,
+      );
+      const maxSeq = Math.max(since, scorecardMaxSeq, replayMaxSeq);
+      lastKnownSeqRef.current = maxSeq;
+
+      if (replayRes.data.balls.length > 0) {
+        setRecentBalls((prev) => {
+          const dedup = new Map(prev.map((b) => [b.sequence, b]));
+          for (const b of replayRes.data.balls) dedup.set(b.sequence, b);
+          const merged = Array.from(dedup.values()).sort((a, b) => b.sequence - a.sequence);
+          setTotalBallsInMatch((t) => Math.max(t, merged.length));
+          return merged;
+        });
+      }
+
+      return {
+        seqs: replayRes.data.balls.map((b) => b.sequence),
+        maxSeq,
+      };
+    } catch {
+      return null;
+    }
+  }, []);
+
   const handleWsBall = useCallback(
-    (ball: LiveBall, updatedInnings?: LiveInnings) => {
+    (ball: LiveBall, updatedInnings?: LiveInnings, isReplay = false) => {
+      if (ball.sequence > lastKnownSeqRef.current) {
+        lastKnownSeqRef.current = ball.sequence;
+      }
+
+      let wasNew = false;
       setRecentBalls((prev) => {
-        if (ball.sequence === 1) return [ball];
+        if (ball.sequence === 1 && !isReplay) {
+          wasNew = true;
+          return [ball];
+        }
         if (prev.some((b) => b.sequence === ball.sequence)) return prev;
+        wasNew = true;
         return [ball, ...prev].sort((a, b) => b.sequence - a.sequence);
       });
-      setTotalBallsInMatch((prev) => prev + 1);
+      if (wasNew) {
+        setTotalBallsInMatch((prev) => prev + 1);
+      }
 
       if (updatedInnings) {
         setInningsList((prev) => {
@@ -221,11 +290,20 @@ export default function Dashboard() {
         );
       }
 
-      setScorecard((prev) =>
-        applyBallToScorecard(prev, ball, updatedInnings, (id) =>
+      // Never reapply historical replay events onto a scorecard that already contains them
+      setScorecard((prev) => {
+        if (!prev) return prev;
+        const maxScorecardSeq = prev.innings.reduce(
+          (max, inn) => Math.max(max, inn.lastBallSequence ?? 0),
+          0,
+        );
+        if (isReplay && ball.sequence <= maxScorecardSeq) {
+          return prev;
+        }
+        return applyBallToScorecard(prev, ball, updatedInnings, (id) =>
           playerLookupRef.current(id),
-        ),
-      );
+        );
+      });
     },
     [],
   );
@@ -401,8 +479,9 @@ export default function Dashboard() {
     };
   }, [selectedMatchId]);
 
-  const { status: wsStatus, markSequencesSeen } = useMatchWebSocket({
+  const { status: wsStatus, markSequencesSeen, setLastSequence } = useMatchWebSocket({
     matchId: shouldConnectWs,
+    ready: initialStateReady,
     onBall: handleWsBall,
     onInningsUpdate: handleWsInningsUpdate,
     onCommentary: handleWsCommentary,
@@ -413,6 +492,7 @@ export default function Dashboard() {
       if (innings.length > 0) setInningsList(innings);
     },
     onReset: () => {
+      lastKnownSeqRef.current = 0;
       setInningsList([]);
       setRecentBalls([]);
       setCommentaryItems([]);
@@ -422,8 +502,11 @@ export default function Dashboard() {
     },
     onResyncRequired: () => {
       if (activeMatchIdRef.current) {
-        void fetchMatchState(activeMatchIdRef.current).then((seqs) => {
-          if (seqs && seqs.length > 0) markSequencesSeen(seqs);
+        void recoverMatchStateViaRest(activeMatchIdRef.current).then((res) => {
+          if (res) {
+            if (res.seqs.length > 0) markSequencesSeen(res.seqs);
+            if (res.maxSeq > 0) setLastSequence(res.maxSeq);
+          }
         });
         void fetchCommentary(activeMatchIdRef.current, 1, false);
       }
@@ -431,6 +514,8 @@ export default function Dashboard() {
   });
 
   useEffect(() => {
+    lastKnownSeqRef.current = 0;
+    setInitialStateReady(false);
     setInningsList([]);
     setRecentBalls([]);
     setScorecard(null);
@@ -440,11 +525,16 @@ export default function Dashboard() {
     setCommentaryTotalPages(1);
 
     if (!selectedMatchId) return;
-    void fetchMatchState(selectedMatchId).then((seqs) => {
-      if (seqs && seqs.length > 0) markSequencesSeen(seqs);
+    void fetchMatchState(selectedMatchId).then((res) => {
+      if (activeMatchIdRef.current !== selectedMatchId) return;
+      if (res) {
+        if (res.seqs.length > 0) markSequencesSeen(res.seqs);
+        if (res.maxSeq > 0) setLastSequence(res.maxSeq);
+      }
+      setInitialStateReady(true);
     });
     void fetchCommentary(selectedMatchId, 1, false);
-  }, [selectedMatchId, fetchMatchState, fetchCommentary, markSequencesSeen]);
+  }, [selectedMatchId, fetchMatchState, fetchCommentary, markSequencesSeen, setLastSequence]);
 
   const handleLogout = async () => {
     setLoggingOut(true);
