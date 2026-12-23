@@ -7,11 +7,13 @@ import {
 } from "../models/innings.model.js";
 import { Match } from "../models/match.model.js";
 import { Player } from "../models/player.model.js";
+import { Team } from "../models/team.model.js";
 import {
   calculateOversDecimal,
   calculateRequiredRunRate,
   calculateRunRate,
   computeDeliveryOutcome,
+  computeMatchResult,
   formatOvers,
   getDefaultMaxOversForFormat,
   getMaxOversPerBowler,
@@ -337,12 +339,20 @@ export async function recordDelivery(
       ball: { sequence: number } & Record<string, unknown>;
       innings: ReturnType<typeof formatInnings>;
       idempotentReplay: boolean;
+      matchCompleted: boolean;
+      matchResult: Record<string, unknown> | null;
     } | null = null;
 
     await session.withTransaction(async () => {
       const match = await Match.findById(matchObjectId).session(session).lean();
       if (!match) {
         throw new ScoringRuleError("Match not found.", 404);
+      }
+      if (match.status === "completed") {
+        throw new ScoringRuleError(
+          "This match is already completed and cannot accept more deliveries.",
+          409,
+        );
       }
 
       const innings = await Innings.findOne({
@@ -498,17 +508,60 @@ export async function recordDelivery(
       }
 
       // Mark match completed when chase ends or final innings finishes
+      let matchCompleted = false;
+      let matchResultPayload: Record<string, unknown> | null = null;
       if (
         outcome.inningsCompleted &&
         (outcome.endReason === "target_reached" ||
           (match.format !== "TEST" && inningsNumber >= 2) ||
           (match.format === "TEST" && inningsNumber >= 4))
       ) {
+        const allInnings = await Innings.find({ matchId: matchObjectId })
+          .sort({ inningsNumber: 1 })
+          .session(session)
+          .lean();
+        const teamDocs = await Team.find({ _id: { $in: match.teams } })
+          .select("name shortName")
+          .session(session)
+          .lean();
+
+        const computed = computeMatchResult(
+          match.format,
+          teamDocs.map((t) => ({ id: t._id.toString(), name: t.name, shortName: t.shortName })),
+          allInnings.map((i) => ({
+            inningsNumber: i.inningsNumber,
+            battingTeamId: i.battingTeam.toString(),
+            totalRuns: i._id.toString() === updatedInnings._id.toString() ? updatedInnings.totalRuns : i.totalRuns,
+            wickets: i._id.toString() === updatedInnings._id.toString() ? updatedInnings.wickets : i.wickets,
+            endReason: i._id.toString() === updatedInnings._id.toString() ? updatedInnings.endReason : i.endReason,
+          })),
+        );
+        const completedAt = new Date();
         await Match.updateOne(
           { _id: matchObjectId },
-          { $set: { status: "completed" } },
+          {
+            $set: {
+              status: "completed",
+              result: {
+                winnerTeamId: computed.winnerTeamId
+                  ? new mongoose.Types.ObjectId(computed.winnerTeamId)
+                  : null,
+                winnerName: computed.winnerName,
+                winnerShortName: computed.winnerShortName,
+                margin: computed.margin,
+                summary: computed.summary,
+                isTie: computed.isTie,
+                completedAt,
+              },
+            },
+          },
           { session },
         );
+        matchCompleted = true;
+        matchResultPayload = {
+          ...computed,
+          completedAt: completedAt.toISOString(),
+        };
       }
 
       // Hydrate player summaries in a single query so WS clients and AI commentary always get real names
@@ -564,6 +617,8 @@ export async function recordDelivery(
         ball: hydratedBall,
         innings: formatInnings(updatedInnings),
         idempotentReplay: false,
+        matchCompleted,
+        matchResult: matchResultPayload,
       };
     });
 
@@ -718,12 +773,17 @@ export async function completeInnings(
   const session = await mongoose.startSession();
   try {
     let resultDoc: InningsDocument | null = null;
+    let matchCompleted = false;
+    let matchResultPayload: Record<string, unknown> | null = null;
     await session.withTransaction(async () => {
       // Execute sequentially: MongoDB replica-set transactions forbid concurrent ops on the same session
       const match = await Match.findById(matchObjectId).session(session).lean();
       const innings = await Innings.findOne({ matchId: matchObjectId, inningsNumber }).session(session);
 
       if (!match) throw new ScoringRuleError("Match not found.", 404);
+      if (match.status === "completed") {
+        throw new ScoringRuleError("This match is already completed.", 409);
+      }
       if (!innings) throw new ScoringRuleError(`Innings ${inningsNumber} not found.`, 404);
       if (innings.status === "completed") {
         throw new ScoringRuleError(`Innings ${inningsNumber} is already completed.`, 400);
@@ -754,17 +814,61 @@ export async function completeInnings(
         (match.format !== "TEST" && inningsNumber >= 2) ||
         (match.format === "TEST" && inningsNumber >= 4)
       ) {
+        const allInnings = await Innings.find({ matchId: matchObjectId })
+          .sort({ inningsNumber: 1 })
+          .session(session)
+          .lean();
+        const teamDocs = await Team.find({ _id: { $in: match.teams } })
+          .select("name shortName")
+          .session(session)
+          .lean();
+
+        const computed = computeMatchResult(
+          match.format,
+          teamDocs.map((t) => ({ id: t._id.toString(), name: t.name, shortName: t.shortName })),
+          allInnings.map((i) => ({
+            inningsNumber: i.inningsNumber,
+            battingTeamId: i.battingTeam.toString(),
+            totalRuns: i.totalRuns,
+            wickets: i.wickets,
+            endReason: i.endReason,
+          })),
+        );
+        const completedAt = new Date();
         await Match.updateOne(
           { _id: matchObjectId },
-          { $set: { status: "completed" } },
+          {
+            $set: {
+              status: "completed",
+              result: {
+                winnerTeamId: computed.winnerTeamId
+                  ? new mongoose.Types.ObjectId(computed.winnerTeamId)
+                  : null,
+                winnerName: computed.winnerName,
+                winnerShortName: computed.winnerShortName,
+                margin: computed.margin,
+                summary: computed.summary,
+                isTie: computed.isTie,
+                completedAt,
+              },
+            },
+          },
           { session },
         );
+        matchCompleted = true;
+        matchResultPayload = {
+          ...computed,
+          completedAt: completedAt.toISOString(),
+        };
       }
 
       resultDoc = updated;
     });
 
-    return formatInnings(resultDoc!);
+    const formatted = formatInnings(resultDoc!);
+    return matchCompleted
+      ? { ...formatted, matchCompleted: true, matchResult: matchResultPayload }
+      : formatted;
   } finally {
     await session.endSession();
   }
@@ -1029,6 +1133,50 @@ export async function buildScorecard(matchId: string) {
     };
   });
 
+  let formattedResult = match.result
+    ? {
+        winnerTeamId: match.result.winnerTeamId?.toString() ?? null,
+        winnerName: match.result.winnerName ?? null,
+        winnerShortName: match.result.winnerShortName ?? null,
+        margin: match.result.margin,
+        summary: match.result.summary,
+        isTie: Boolean(match.result.isTie),
+        completedAt:
+          match.result.completedAt instanceof Date
+            ? match.result.completedAt.toISOString()
+            : String(match.result.completedAt),
+      }
+    : null;
+
+  // Backfill/compute result on the fly for matches completed before result persistence existed
+  if (match.status === "completed" && !formattedResult && formattedInnings.length > 0) {
+    const teamInfos = (
+      match.teams as unknown as { _id: mongoose.Types.ObjectId; name: string; shortName: string }[]
+    ).map((t) => ({
+      id: t._id.toString(),
+      name: t.name,
+      shortName: t.shortName,
+    }));
+    const computed = computeMatchResult(
+      match.format,
+      teamInfos,
+      formattedInnings.map((inn) => ({
+        inningsNumber: inn.inningsNumber,
+        battingTeamId:
+          typeof inn.battingTeam === "object" && inn.battingTeam !== null
+            ? (inn.battingTeam as { _id?: mongoose.Types.ObjectId })._id?.toString() ?? ""
+            : String(inn.battingTeam),
+        totalRuns: inn.totalRuns,
+        wickets: inn.wickets,
+        endReason: inn.endReason,
+      })),
+    );
+    formattedResult = {
+      ...computed,
+      completedAt: match.updatedAt.toISOString(),
+    };
+  }
+
   return {
     match: {
       id: match._id.toString(),
@@ -1037,6 +1185,7 @@ export async function buildScorecard(matchId: string) {
       venue: match.venue,
       startTime: match.startTime.toISOString(),
       status: match.status,
+      result: formattedResult,
       teams: match.teams,
     },
     innings: formattedInnings,

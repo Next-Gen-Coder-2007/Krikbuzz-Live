@@ -17,6 +17,7 @@ import {
 import {
   broadcastBallRecorded,
   broadcastInningsUpdated,
+  broadcastMatchCompleted,
 } from "../websocket/matchSocket.js";
 import { scheduleBallCommentary } from "../services/commentary.service.js";
 
@@ -167,6 +168,9 @@ export const recordMatchBall: RequestHandler = async (req, res) => {
     const result = await recordDelivery(matchId, inningsNumber, userId, parsed.data);
     if (!result.idempotentReplay && result.innings) {
       broadcastBallRecorded(matchId, result.ball, result.innings);
+      if ("matchCompleted" in result && result.matchCompleted && result.matchResult) {
+        broadcastMatchCompleted(matchId, result.matchResult);
+      }
       // Async non-blocking commentary generation (never delays scoring response)
       scheduleBallCommentary(matchId, result.ball, result.innings);
     }
@@ -245,6 +249,9 @@ export const endMatchInnings: RequestHandler = async (req, res) => {
   try {
     const innings = await completeInnings(matchId, inningsNumber, parsed.data.reason);
     broadcastInningsUpdated(matchId, innings);
+    if ("matchCompleted" in innings && innings.matchCompleted && innings.matchResult) {
+      broadcastMatchCompleted(matchId, innings.matchResult);
+    }
     res.status(200).json({ innings });
   } catch (err) {
     handleError(err, res, "Failed to complete innings.");
