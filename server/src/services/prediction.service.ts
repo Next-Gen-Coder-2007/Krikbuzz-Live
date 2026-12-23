@@ -81,6 +81,9 @@ export async function submitPrediction(
       if (match.status === "completed") {
         throw new ScoringRuleError("Predictions are closed for completed matches.", 409);
       }
+      if (match.status !== "live") {
+        throw new ScoringRuleError("Predictions are only open while a match is live.", 409);
+      }
 
       const innings = await Innings.findOne({
         matchId: matchObjectId,
@@ -348,6 +351,11 @@ export async function getMatchPredictionsState(
   const matchObjectId = new mongoose.Types.ObjectId(matchId);
   const userObjectId = new mongoose.Types.ObjectId(userId);
 
+  const match = await Match.findById(matchObjectId).select("status").lean();
+  if (!match) {
+    throw new ScoringRuleError("Match not found.", 404);
+  }
+
   const inningsList = await Innings.find({ matchId: matchObjectId })
     .sort({ inningsNumber: 1 })
     .select("inningsNumber status legalBalls maxOvers")
@@ -364,7 +372,7 @@ export async function getMatchPredictionsState(
   let nextPredictableOver: number | null = null;
   let currentOverStarted = false;
 
-  if (targetInnings && targetInnings.status === "in_progress") {
+  if (match.status === "live" && targetInnings && targetInnings.status === "in_progress") {
     const currentOver = Math.floor(targetInnings.legalBalls / 6);
     currentOverStarted = Boolean(
       await Ball.exists({
@@ -393,8 +401,10 @@ export async function getMatchPredictionsState(
 
   return {
     matchId,
+    matchStatus: match.status,
     inningsNumber: targetInnings?.inningsNumber ?? null,
-    inningsStatus: targetInnings?.status ?? null,
+    inningsStatus:
+      match.status === "completed" ? "completed" : (targetInnings?.status ?? null),
     nextPredictableOver,
     currentOverStarted,
     buckets: PREDICTION_BUCKETS,

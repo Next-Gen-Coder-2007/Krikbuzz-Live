@@ -3,6 +3,7 @@ import mongoose from "mongoose";
 import { z } from "zod";
 import { Ball } from "../models/ball.model.js";
 import { Innings } from "../models/innings.model.js";
+import { Prediction } from "../models/prediction.model.js";
 import {
   MATCH_FORMATS,
   MATCH_STATUSES,
@@ -554,6 +555,28 @@ export const updateMatch: RequestHandler = async (req, res) => {
     if (data.venue !== undefined) $set.venue = data.venue;
     if (data.startTime !== undefined) $set.startTime = new Date(data.startTime);
     if (data.status !== undefined) $set.status = data.status;
+
+    if (data.status === "completed" && existing.status !== "completed") {
+      // Close any lingering in-progress innings and lock open predictions
+      // when an admin manually marks an incomplete match as completed.
+      await Promise.all([
+        Innings.updateMany(
+          { matchId: id, status: "in_progress" },
+          {
+            $set: {
+              status: "completed",
+              endReason: "manual",
+              needsNewBatter: false,
+              needsNewBowler: false,
+            },
+          },
+        ),
+        Prediction.updateMany(
+          { matchId: id, status: "open" },
+          { $set: { status: "locked" } },
+        ),
+      ]);
+    }
 
     const updated = await Match.findByIdAndUpdate(
       id,
