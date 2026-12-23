@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import {
   AlertCircle,
@@ -7,6 +7,7 @@ import {
   Calendar,
   MapPin,
   Pencil,
+  Radio,
   RefreshCw,
   Trash2,
   User,
@@ -15,6 +16,22 @@ import { api, getApiErrorMessage } from "../../../api/client.ts";
 import { useMessage } from "../../../context/MessageContext.tsx";
 import Loader from "../../Loader.tsx";
 import Modal from "../../Modal.tsx";
+import CommentaryPanel from "../live/CommentaryPanel.tsx";
+import ScorecardPanel from "../live/ScorecardPanel.tsx";
+import WinnerBanner from "../live/WinnerBanner.tsx";
+import {
+  resolveId,
+  type CommentaryItem,
+  type LiveBall,
+  type LiveInnings,
+  type MatchResult,
+  type MatchScorecard,
+} from "../live/types.ts";
+import {
+  applyBallToScorecard,
+  applyInningsUpdateToScorecard,
+} from "../live/scorecardUpdater.ts";
+import { useMatchWebSocket } from "../live/useMatchWebSocket.ts";
 import PlayerAvatar from "../players/PlayerAvatar.tsx";
 import TeamLogo from "../teams/TeamLogo.tsx";
 import MatchFormModal from "./MatchFormModal.tsx";
@@ -44,15 +61,41 @@ export default function MatchDetailsPage() {
   const [saving, setSaving] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [deleting, setDeleting] = useState(false);
+
+  const [scorecard, setScorecard] = useState<MatchScorecard | null>(null);
+  const [inningsList, setInningsList] = useState<LiveInnings[]>([]);
+  const [selectedInningsNumber, setSelectedInningsNumber] = useState<number | null>(null);
+  const [recentBalls, setRecentBalls] = useState<LiveBall[]>([]);
+  const [totalBallsInInnings, setTotalBallsInInnings] = useState(0);
+  const [loadingAllBalls, setLoadingAllBalls] = useState(false);
+  const [commentaryItems, setCommentaryItems] = useState<CommentaryItem[]>([]);
+  const [commentaryPage, setCommentaryPage] = useState(1);
+  const [commentaryTotalPages, setCommentaryTotalPages] = useState(1);
+  const [loadingCommentary, setLoadingCommentary] = useState(false);
+  const [loadingMoreCommentary, setLoadingMoreCommentary] = useState(false);
+
+  const playerLookupRef = useRef<(pid: string) => string>(() => "Unknown");
   const { showError, showSuccess } = useMessage();
 
-  const fetchMatch = useCallback(async () => {
+  const fetchMatchAndDetails = useCallback(async () => {
     if (!id) return;
     setLoading(true);
     setFetchError(null);
     try {
-      const { data } = await api.get<{ match: Match }>(`/matches/${id}`);
-      setMatch(data.match);
+      const [matchRes, scRes] = await Promise.all([
+        api.get<{ match: Match }>(`/matches/${id}`),
+        api.get<MatchScorecard>(`/matches/${id}/scorecard`).catch(() => null),
+      ]);
+      setMatch(matchRes.data.match);
+      if (scRes) {
+        setScorecard(scRes.data);
+        setInningsList(scRes.data.innings);
+        const current =
+          scRes.data.innings.find((i) => i.status === "in_progress") ??
+          scRes.data.innings[scRes.data.innings.length - 1] ??
+          null;
+        setSelectedInningsNumber(current?.inningsNumber ?? null);
+      }
     } catch (err) {
       setFetchError(getApiErrorMessage(err, "Failed to load match details."));
     } finally {
@@ -60,9 +103,148 @@ export default function MatchDetailsPage() {
     }
   }, [id]);
 
+  const fetchCommentary = useCallback(
+    async (matchId: string, page = 1, append = false) => {
+      if (append) setLoadingMoreCommentary(true);
+      else setLoadingCommentary(true);
+      try {
+        const { data } = await api.get<{
+          commentary: CommentaryItem[];
+          pagination: { page: number; totalPages: number };
+        }>(`/matches/${matchId}/commentary?page=${page}&limit=20`);
+        setCommentaryPage(data.pagination.page);
+        setCommentaryTotalPages(data.pagination.totalPages);
+        setCommentaryItems((prev) => {
+          if (!append) return data.commentary;
+          const seen = new Set(prev.map((c) => c.id));
+          return [...prev, ...data.commentary.filter((c) => !seen.has(c.id))].sort(
+            (a, b) => b.eventSequence - a.eventSequence,
+          );
+        });
+      } catch {
+        // Non-blocking
+      } finally {
+        setLoadingCommentary(false);
+        setLoadingMoreCommentary(false);
+      }
+    },
+    [],
+  );
+
   useEffect(() => {
-    void fetchMatch();
-  }, [fetchMatch]);
+    void fetchMatchAndDetails();
+    if (id) void fetchCommentary(id, 1, false);
+  }, [id, fetchMatchAndDetails, fetchCommentary]);
+
+  // Fetch per-innings ball history whenever selected innings changes
+  useEffect(() => {
+    if (!id || !selectedInningsNumber) return;
+    let active = true;
+    api
+      .get<{ balls: LiveBall[]; pagination?: { total: number } }>(
+        `/matches/${id}/balls?inningsNumber=${selectedInningsNumber}&limit=100&order=desc`,
+      )
+      .then(({ data }) => {
+        if (!active) return;
+        setTotalBallsInInnings(data.pagination?.total ?? data.balls.length);
+        setRecentBalls((prev) => {
+          const dedup = new Map(prev.map((b) => [b.sequence, b]));
+          for (const b of data.balls) dedup.set(b.sequence, b);
+          return Array.from(dedup.values()).sort((a, b) => b.sequence - a.sequence);
+        });
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [id, selectedInningsNumber]);
+
+  const handleLoadAllBalls = useCallback(async () => {
+    if (!id) return;
+    setLoadingAllBalls(true);
+    try {
+      const collected: LiveBall[] = [];
+      let page = 1;
+      let totalPages = 1;
+      const inningsParam = selectedInningsNumber ? `&inningsNumber=${selectedInningsNumber}` : "";
+      do {
+        const { data } = await api.get<{
+          balls: LiveBall[];
+          pagination: { total: number; totalPages: number };
+        }>(`/matches/${id}/balls?limit=100&page=${page}&order=desc${inningsParam}`);
+        collected.push(...data.balls);
+        totalPages = data.pagination.totalPages;
+        setTotalBallsInInnings(data.pagination.total);
+        page += 1;
+      } while (page <= totalPages && page <= 20);
+      setRecentBalls((prev) => {
+        const dedup = new Map(prev.map((b) => [b.sequence, b]));
+        for (const b of collected) dedup.set(b.sequence, b);
+        return Array.from(dedup.values()).sort((a, b) => b.sequence - a.sequence);
+      });
+    } finally {
+      setLoadingAllBalls(false);
+    }
+  }, [id, selectedInningsNumber]);
+
+  const handleWsBall = useCallback((ball: LiveBall, updatedInnings?: LiveInnings) => {
+    setRecentBalls((prev) => {
+      if (prev.some((b) => b.sequence === ball.sequence)) return prev;
+      return [ball, ...prev].sort((a, b) => b.sequence - a.sequence);
+    });
+    setTotalBallsInInnings((prev) => prev + 1);
+    if (updatedInnings) {
+      setInningsList((prev) => {
+        const idx = prev.findIndex((i) => i.id === updatedInnings.id);
+        if (idx === -1) return [...prev, updatedInnings];
+        const next = [...prev];
+        next[idx] = updatedInnings;
+        return next;
+      });
+    }
+    setScorecard((prev) =>
+      applyBallToScorecard(prev, ball, updatedInnings, (pid) => playerLookupRef.current(pid)),
+    );
+  }, []);
+
+  const handleWsInningsUpdate = useCallback((innings: LiveInnings) => {
+    setInningsList((prev) => {
+      const idx = prev.findIndex((i) => i.id === innings.id);
+      if (idx === -1) return [...prev, innings];
+      const next = [...prev];
+      next[idx] = innings;
+      return next;
+    });
+    setScorecard((prev) => applyInningsUpdateToScorecard(prev, innings));
+  }, []);
+
+  const handleWsCommentary = useCallback((item: CommentaryItem) => {
+    setCommentaryItems((prev) => {
+      if (
+        prev.some(
+          (c) => c.id === item.id || (c.eventSequence === item.eventSequence && c.type === item.type),
+        )
+      ) {
+        return prev;
+      }
+      return [item, ...prev].sort((a, b) => b.eventSequence - a.eventSequence).slice(0, 100);
+    });
+  }, []);
+
+  const handleWsMatchCompleted = useCallback((result: MatchResult) => {
+    setMatch((prev) => (prev ? { ...prev, status: "completed", result } : prev));
+    setScorecard((prev) =>
+      prev ? { ...prev, match: { ...prev.match, status: "completed", result } } : prev,
+    );
+  }, []);
+
+  useMatchWebSocket({
+    matchId: match?.status === "live" && id ? id : null,
+    onBall: handleWsBall,
+    onInningsUpdate: handleWsInningsUpdate,
+    onCommentary: handleWsCommentary,
+    onMatchCompleted: handleWsMatchCompleted,
+  });
 
   const handleUpdate = async (payload: MatchWritePayload) => {
     if (!match) return;
@@ -93,6 +275,40 @@ export default function MatchDetailsPage() {
     }
   };
 
+  const currentInnings = useMemo(() => {
+    if (selectedInningsNumber !== null) {
+      const exact = inningsList.find((i) => i.inningsNumber === selectedInningsNumber);
+      if (exact) return exact;
+    }
+    return (
+      inningsList.find((i) => i.status === "in_progress") ??
+      inningsList[inningsList.length - 1] ??
+      null
+    );
+  }, [inningsList, selectedInningsNumber]);
+
+  const currentScorecardInnings = useMemo(() => {
+    if (!scorecard || !currentInnings) return null;
+    return (
+      scorecard.innings.find((i) => i.inningsNumber === currentInnings.inningsNumber) ?? null
+    );
+  }, [scorecard, currentInnings]);
+
+  const filteredRecentBalls = useMemo(() => {
+    if (!currentInnings) return recentBalls;
+    return recentBalls.filter((b) => b.inningsNumber === currentInnings.inningsNumber);
+  }, [recentBalls, currentInnings]);
+
+  playerLookupRef.current = (pid: string) => {
+    const fromXI = match?.playingXI.flatMap((e) => e.players).find((p) => p.id === pid);
+    if (fromXI) return fromXI.displayName;
+    const fromBat = currentScorecardInnings?.batting.find((b) => b.playerId === pid);
+    if (fromBat) return fromBat.name;
+    const fromBowl = currentScorecardInnings?.bowling.find((b) => b.playerId === pid);
+    if (fromBowl) return fromBowl.name;
+    return "Unknown";
+  };
+
   if (loading) {
     return (
       <div className="mx-auto max-w-6xl rounded-xl border border-[#E2E8F0] bg-white py-20 flex justify-center">
@@ -117,7 +333,7 @@ export default function MatchDetailsPage() {
           </Link>
           <button
             type="button"
-            onClick={() => void fetchMatch()}
+            onClick={() => void fetchMatchAndDetails()}
             className="inline-flex h-10 items-center gap-2 rounded-lg bg-[#111827] px-4 text-sm font-semibold text-white cursor-pointer"
           >
             <RefreshCw className="h-4 w-4" strokeWidth={2} />
@@ -129,6 +345,7 @@ export default function MatchDetailsPage() {
   }
 
   const [teamA, teamB] = match.teams;
+  const matchResult = match.result ?? scorecard?.match.result ?? null;
 
   return (
     <div className="mx-auto w-full max-w-6xl space-y-6">
@@ -141,7 +358,16 @@ export default function MatchDetailsPage() {
           Matches
         </Link>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          {match.status !== "completed" && (
+            <Link
+              to="/admin/live-control"
+              className="inline-flex h-9 items-center gap-2 rounded-lg bg-[#10B981] px-4 text-sm font-semibold text-white hover:bg-[#059669]"
+            >
+              <Radio className="h-4 w-4" strokeWidth={2} />
+              Live Control
+            </Link>
+          )}
           <button
             type="button"
             onClick={() => setEditOpen(true)}
@@ -160,6 +386,14 @@ export default function MatchDetailsPage() {
           </button>
         </div>
       </div>
+
+      {match.status === "completed" && matchResult && (
+        <WinnerBanner
+          result={matchResult}
+          inningsList={inningsList}
+          teams={match.teams.map((t) => ({ id: t.id, name: t.name, shortName: t.shortName }))}
+        />
+      )}
 
       <section className="overflow-hidden rounded-xl border border-[#E2E8F0] bg-white">
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#E2E8F0] bg-[#F8FAFC] px-6 py-4">
@@ -254,6 +488,56 @@ export default function MatchDetailsPage() {
           </div>
         </div>
       </section>
+
+      {inningsList.length > 0 && (
+        <section className="space-y-4">
+          {inningsList.length > 1 && (
+            <div className="flex flex-wrap items-center gap-2">
+              {inningsList.map((inn) => {
+                const active = currentInnings?.inningsNumber === inn.inningsNumber;
+                const team = match.teams.find((t) => t.id === resolveId(inn.battingTeam));
+                return (
+                  <button
+                    key={inn.id}
+                    type="button"
+                    onClick={() => setSelectedInningsNumber(inn.inningsNumber)}
+                    className={`inline-flex h-9 items-center gap-2 rounded-lg border px-3.5 text-xs font-bold tabular-nums transition-colors cursor-pointer ${
+                      active
+                        ? "border-[#2563EB] bg-[#EFF6FF] text-[#1D4ED8]"
+                        : "border-[#E2E8F0] bg-white text-[#475569] hover:bg-[#F8FAFC]"
+                    }`}
+                  >
+                    <span>
+                      Innings {inn.inningsNumber} ({team?.shortName ?? "—"})
+                    </span>
+                    <span className="font-extrabold">
+                      {inn.totalRuns}/{inn.wickets} ({inn.overs})
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
+          <ScorecardPanel
+            recentBalls={filteredRecentBalls}
+            scorecardInnings={currentScorecardInnings}
+            totalBallsAvailable={totalBallsInInnings}
+            loadingAllBalls={loadingAllBalls}
+            onLoadAllBalls={() => void handleLoadAllBalls()}
+          />
+
+          <CommentaryPanel
+            items={commentaryItems}
+            loading={loadingCommentary}
+            hasMore={commentaryPage < commentaryTotalPages}
+            loadingMore={loadingMoreCommentary}
+            onLoadMore={() => {
+              if (id) void fetchCommentary(id, commentaryPage + 1, true);
+            }}
+          />
+        </section>
+      )}
 
       <section className="grid grid-cols-1 gap-4 lg:grid-cols-2">
         {match.teams.map((team) => {
