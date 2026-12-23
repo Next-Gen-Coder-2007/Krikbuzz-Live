@@ -28,6 +28,14 @@ import {
   scheduleBallCommentary,
 } from "./commentary.service.js";
 import { handleBallCommittedForPredictions } from "./prediction.service.js";
+import {
+  acquireDistributedLock,
+  releaseDistributedLock,
+  renewDistributedLock,
+} from "../config/redis.js";
+
+const SIMULATOR_LOCK_KEY = "krikbuzz:lock:demo-simulator";
+const SIMULATOR_LOCK_TTL_MS = 15_000;
 
 export const DEMO_MATCH_TITLE = "Krikbuzz Live Demo Match";
 const DEFAULT_INTERVAL_MS = 2000;
@@ -442,6 +450,14 @@ async function runTick(adminUserId: string): Promise<void> {
   state.inFlight = true;
 
   try {
+    // Verify and renew the distributed leader lease before generating any delivery
+    const stillOwner = await renewDistributedLock(SIMULATOR_LOCK_KEY, SIMULATOR_LOCK_TTL_MS);
+    if (!stillOwner) {
+      console.warn("Demo simulator lease lost to another instance — stopping local loop.");
+      stopDemoSimulator();
+      return;
+    }
+
     const matchId = await ensureDemoMatch(adminUserId);
     const matchObjectId = new mongoose.Types.ObjectId(matchId);
 
@@ -588,6 +604,12 @@ export async function startDemoSimulator(
 
   const nextInterval = clampInterval(intervalMs);
   const userId = await resolveAdminUserId(adminUserId);
+
+  const acquired = await acquireDistributedLock(SIMULATOR_LOCK_KEY, SIMULATOR_LOCK_TTL_MS);
+  if (!acquired) {
+    throw new Error("Another backend instance currently owns the demo simulator.");
+  }
+
   let matchId: string;
 
   if (targetMatchId && targetMatchId !== "demo") {
@@ -631,6 +653,7 @@ export function stopDemoSimulator() {
     state.timer = null;
   }
   state.running = false;
+  void releaseDistributedLock(SIMULATOR_LOCK_KEY);
   return getDemoSimulatorStatus();
 }
 

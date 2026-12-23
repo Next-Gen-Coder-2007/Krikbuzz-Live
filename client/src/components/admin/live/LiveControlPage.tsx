@@ -22,6 +22,10 @@ import {
   applyBallToScorecard,
   applyInningsUpdateToScorecard,
 } from "./scorecardUpdater.ts";
+import {
+  mergeBallsBySequence,
+  recoverMatchViaRest,
+} from "./matchRecovery.ts";
 import { useMatchWebSocket } from "./useMatchWebSocket.ts";
 
 export default function LiveControlPage() {
@@ -44,6 +48,7 @@ export default function LiveControlPage() {
   const [confirmEndOpen, setConfirmEndOpen] = useState(false);
   const [endingInnings, setEndingInnings] = useState(false);
   const activeMatchIdRef = useRef<string | null>(null);
+  const lastKnownSeqRef = useRef<number>(0);
   const playerLookupRef = useRef<(id: string) => string>(() => "Unknown");
   const { showError, showSuccess } = useMessage();
 
@@ -105,6 +110,9 @@ export default function LiveControlPage() {
 
   const handleWsBall = useCallback(
     (ball: LiveBall, updatedInnings?: LiveInnings, isReplay = false) => {
+      if (ball.sequence > lastKnownSeqRef.current) {
+        lastKnownSeqRef.current = ball.sequence;
+      }
       let wasNew = false;
       setRecentBalls((prev) => {
         if (prev.some((b) => b.sequence === ball.sequence)) return prev;
@@ -164,7 +172,7 @@ export default function LiveControlPage() {
     [matches, selectedMatchId],
   );
 
-  const { status: wsStatus, markSequencesSeen } = useMatchWebSocket({
+  const { status: wsStatus, markSequencesSeen, setLastSequence } = useMatchWebSocket({
     matchId: selectedMatch?.status === "live" ? selectedMatchId : null,
     onBall: handleWsBall,
     onInningsUpdate: handleWsInningsUpdate,
@@ -173,26 +181,41 @@ export default function LiveControlPage() {
       if (innings.length > 0) setInningsList(innings);
     },
     onReset: () => {
+      lastKnownSeqRef.current = 0;
       setInningsList([]);
       setRecentBalls([]);
       setScorecard((prev) => (prev ? { ...prev, innings: [] } : null));
     },
     onResyncRequired: () => {
-      if (activeMatchIdRef.current) {
-        void refreshMatchData(activeMatchIdRef.current).then((seqs) => {
-          if (seqs && seqs.length > 0) markSequencesSeen(seqs);
-        });
-      }
+      const matchId = activeMatchIdRef.current;
+      if (!matchId) return;
+      void recoverMatchViaRest(matchId, lastKnownSeqRef.current)
+        .then((res) => {
+          if (activeMatchIdRef.current !== matchId) return;
+          setInningsList(res.scorecard.innings);
+          setScorecard(res.scorecard);
+          if (res.missedBalls.length > 0) {
+            setRecentBalls((prev) => mergeBallsBySequence(prev, res.missedBalls).slice(0, 30));
+          }
+          lastKnownSeqRef.current = res.maxSequence;
+          if (res.recoveredSeqs.length > 0) markSequencesSeen(res.recoveredSeqs);
+          if (res.maxSequence > 0) setLastSequence(res.maxSequence);
+        })
+        .catch(() => {});
     },
   });
 
   useEffect(() => {
+    lastKnownSeqRef.current = 0;
     setInningsList([]);
     setRecentBalls([]);
     setScorecard(null);
     if (!selectedMatchId) return;
     void refreshMatchData(selectedMatchId).then((seqs) => {
-      if (seqs && seqs.length > 0) markSequencesSeen(seqs);
+      if (seqs && seqs.length > 0) {
+        lastKnownSeqRef.current = Math.max(...seqs, lastKnownSeqRef.current);
+        markSequencesSeen(seqs);
+      }
     });
   }, [selectedMatchId, refreshMatchData, markSequencesSeen]);
 

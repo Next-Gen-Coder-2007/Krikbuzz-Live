@@ -68,6 +68,7 @@ export default function MatchDetailsPage() {
   const [recentBalls, setRecentBalls] = useState<LiveBall[]>([]);
   const [totalBallsInInnings, setTotalBallsInInnings] = useState(0);
   const [loadingAllBalls, setLoadingAllBalls] = useState(false);
+  const [initialStateReady, setInitialStateReady] = useState(false);
   const [commentaryItems, setCommentaryItems] = useState<CommentaryItem[]>([]);
   const [commentaryPage, setCommentaryPage] = useState(1);
   const [commentaryTotalPages, setCommentaryTotalPages] = useState(1);
@@ -75,6 +76,9 @@ export default function MatchDetailsPage() {
   const [loadingMoreCommentary, setLoadingMoreCommentary] = useState(false);
 
   const playerLookupRef = useRef<(pid: string) => string>(() => "Unknown");
+  const lastKnownSeqRef = useRef<number>(0);
+  const selectedInningsNumberRef = useRef<number | null>(null);
+  selectedInningsNumberRef.current = selectedInningsNumber;
   const { showError, showSuccess } = useMessage();
 
   const fetchMatchAndDetails = useCallback(async () => {
@@ -90,14 +94,22 @@ export default function MatchDetailsPage() {
       if (scRes) {
         setScorecard(scRes.data);
         setInningsList(scRes.data.innings);
+        const scorecardMaxSeq = scRes.data.innings.reduce(
+          (max, inn) => Math.max(max, inn.lastBallSequence ?? 0),
+          0,
+        );
+        lastKnownSeqRef.current = Math.max(lastKnownSeqRef.current, scorecardMaxSeq);
         const current =
           scRes.data.innings.find((i) => i.status === "in_progress") ??
           scRes.data.innings[scRes.data.innings.length - 1] ??
           null;
         setSelectedInningsNumber(current?.inningsNumber ?? null);
+        return scorecardMaxSeq;
       }
+      return 0;
     } catch (err) {
       setFetchError(getApiErrorMessage(err, "Failed to load match details."));
+      return null;
     } finally {
       setLoading(false);
     }
@@ -130,11 +142,6 @@ export default function MatchDetailsPage() {
     },
     [],
   );
-
-  useEffect(() => {
-    void fetchMatchAndDetails();
-    if (id) void fetchCommentary(id, 1, false);
-  }, [id, fetchMatchAndDetails, fetchCommentary]);
 
   // Fetch per-innings ball history whenever selected innings changes
   useEffect(() => {
@@ -187,25 +194,55 @@ export default function MatchDetailsPage() {
     }
   }, [id, selectedInningsNumber]);
 
-  const handleWsBall = useCallback((ball: LiveBall, updatedInnings?: LiveInnings) => {
-    setRecentBalls((prev) => {
-      if (prev.some((b) => b.sequence === ball.sequence)) return prev;
-      return [ball, ...prev].sort((a, b) => b.sequence - a.sequence);
-    });
-    setTotalBallsInInnings((prev) => prev + 1);
-    if (updatedInnings) {
-      setInningsList((prev) => {
-        const idx = prev.findIndex((i) => i.id === updatedInnings.id);
-        if (idx === -1) return [...prev, updatedInnings];
-        const next = [...prev];
-        next[idx] = updatedInnings;
-        return next;
+  const handleWsBall = useCallback(
+    (ball: LiveBall, updatedInnings?: LiveInnings, isReplay = false) => {
+      if (ball.sequence > lastKnownSeqRef.current) {
+        lastKnownSeqRef.current = ball.sequence;
+      }
+
+      let wasNewForSelectedInnings = false;
+      setRecentBalls((prev) => {
+        if (prev.some((b) => b.sequence === ball.sequence)) return prev;
+        if (
+          selectedInningsNumberRef.current === null ||
+          ball.inningsNumber === selectedInningsNumberRef.current
+        ) {
+          wasNewForSelectedInnings = true;
+        }
+        return [ball, ...prev].sort((a, b) => b.sequence - a.sequence);
       });
-    }
-    setScorecard((prev) =>
-      applyBallToScorecard(prev, ball, updatedInnings, (pid) => playerLookupRef.current(pid)),
-    );
-  }, []);
+
+      if (wasNewForSelectedInnings) {
+        setTotalBallsInInnings((prev) => prev + 1);
+      }
+
+      if (updatedInnings) {
+        setInningsList((prev) => {
+          const idx = prev.findIndex((i) => i.id === updatedInnings.id);
+          if (idx === -1) return [...prev, updatedInnings];
+          const next = [...prev];
+          next[idx] = updatedInnings;
+          return next;
+        });
+      }
+
+      // Never reapply historical replay deliveries onto a scorecard that already includes them
+      setScorecard((prev) => {
+        if (!prev) return prev;
+        const maxScorecardSeq = prev.innings.reduce(
+          (max, inn) => Math.max(max, inn.lastBallSequence ?? 0),
+          0,
+        );
+        if (isReplay && ball.sequence <= maxScorecardSeq) {
+          return prev;
+        }
+        return applyBallToScorecard(prev, ball, updatedInnings, (pid) =>
+          playerLookupRef.current(pid),
+        );
+      });
+    },
+    [],
+  );
 
   const handleWsInningsUpdate = useCallback((innings: LiveInnings) => {
     setInningsList((prev) => {
@@ -238,13 +275,66 @@ export default function MatchDetailsPage() {
     );
   }, []);
 
-  useMatchWebSocket({
+  const { markSequencesSeen, setLastSequence } = useMatchWebSocket({
     matchId: match?.status === "live" && id ? id : null,
+    ready: initialStateReady,
     onBall: handleWsBall,
     onInningsUpdate: handleWsInningsUpdate,
     onCommentary: handleWsCommentary,
     onMatchCompleted: handleWsMatchCompleted,
+    onResyncRequired: () => {
+      if (!id) return;
+      const since = lastKnownSeqRef.current;
+      void Promise.all([
+        api.get<{ balls: LiveBall[] }>(`/matches/${id}/balls?since=${since}`),
+        api.get<MatchScorecard>(`/matches/${id}/scorecard`),
+      ])
+        .then(([replayRes, scRes]) => {
+          setScorecard(scRes.data);
+          setInningsList(scRes.data.innings);
+          const scMaxSeq = scRes.data.innings.reduce(
+            (max, inn) => Math.max(max, inn.lastBallSequence ?? 0),
+            0,
+          );
+          const replayMaxSeq = replayRes.data.balls.reduce(
+            (max, b) => Math.max(max, b.sequence),
+            0,
+          );
+          const maxSeq = Math.max(since, scMaxSeq, replayMaxSeq);
+          lastKnownSeqRef.current = maxSeq;
+          if (replayRes.data.balls.length > 0) {
+            setRecentBalls((prev) => {
+              const dedup = new Map(prev.map((b) => [b.sequence, b]));
+              for (const b of replayRes.data.balls) dedup.set(b.sequence, b);
+              return Array.from(dedup.values()).sort((a, b) => b.sequence - a.sequence);
+            });
+            markSequencesSeen(replayRes.data.balls.map((b) => b.sequence));
+          }
+          if (maxSeq > 0) setLastSequence(maxSeq);
+        })
+        .catch(() => {});
+      void fetchCommentary(id, 1, false);
+    },
   });
+
+  // Coordinate initial REST load before opening the WebSocket so already-loaded deliveries are never replayed
+  useEffect(() => {
+    lastKnownSeqRef.current = 0;
+    setInitialStateReady(false);
+    if (!id) return;
+    let active = true;
+    void fetchMatchAndDetails().then((maxSeq) => {
+      if (!active) return;
+      if (maxSeq && maxSeq > 0) {
+        setLastSequence(maxSeq);
+      }
+      setInitialStateReady(true);
+    });
+    void fetchCommentary(id, 1, false);
+    return () => {
+      active = false;
+    };
+  }, [id, fetchMatchAndDetails, fetchCommentary, setLastSequence]);
 
   const handleUpdate = async (payload: MatchWritePayload) => {
     if (!match) return;
@@ -522,7 +612,7 @@ export default function MatchDetailsPage() {
           <ScorecardPanel
             recentBalls={filteredRecentBalls}
             scorecardInnings={currentScorecardInnings}
-            totalBallsAvailable={totalBallsInInnings}
+            totalBallsAvailable={Math.max(filteredRecentBalls.length, totalBallsInInnings)}
             loadingAllBalls={loadingAllBalls}
             onLoadAllBalls={() => void handleLoadAllBalls()}
           />

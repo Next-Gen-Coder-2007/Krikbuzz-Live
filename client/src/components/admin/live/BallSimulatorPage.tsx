@@ -20,6 +20,11 @@ import {
   type MatchResult,
   type MatchScorecard,
 } from "./types.ts";
+import {
+  getScorecardMaxSequence,
+  mergeBallsBySequence,
+  recoverMatchViaRest,
+} from "./matchRecovery.ts";
 import { useMatchWebSocket } from "./useMatchWebSocket.ts";
 
 interface SimulatorStatus {
@@ -63,6 +68,7 @@ export default function BallSimulatorPage() {
   const [loadingMoreCommentary, setLoadingMoreCommentary] = useState(false);
 
   const activeMatchIdRef = useRef<string | null>(null);
+  const lastKnownSeqRef = useRef<number>(0);
   const playerNamesRef = useRef<Map<string, string>>(new Map());
   const { showError, showSuccess } = useMessage();
 
@@ -114,6 +120,11 @@ export default function BallSimulatorPage() {
       setRecentBalls(ballsRes.data.balls);
       setTotalBallsInInnings(ballsRes.data.pagination?.total ?? ballsRes.data.balls.length);
       setScorecard(scRes.data);
+      const maxSeq = Math.max(
+        getScorecardMaxSequence(scRes.data),
+        ballsRes.data.balls.reduce((m, b) => Math.max(m, b.sequence), 0),
+      );
+      lastKnownSeqRef.current = Math.max(lastKnownSeqRef.current, maxSeq);
       const current =
         scRes.data.innings.find((i) => i.status === "in_progress") ??
         scRes.data.innings[scRes.data.innings.length - 1] ??
@@ -208,6 +219,9 @@ export default function BallSimulatorPage() {
   }, [simStatus?.matchId, selectedInningsNumber]);
 
   const handleWsBall = useCallback((ball: LiveBall, updatedInnings?: LiveInnings, isReplay = false) => {
+    if (ball.sequence > lastKnownSeqRef.current) {
+      lastKnownSeqRef.current = ball.sequence;
+    }
     const rememberPlayer = (p: unknown) => {
       if (p && typeof p === "object") {
         const obj = p as { _id?: string; id?: string; displayName?: string; fullName?: string };
@@ -317,7 +331,7 @@ export default function BallSimulatorPage() {
       ? null
       : simStatus?.matchId ?? null;
 
-  const { markSequencesSeen, resetSeenSequences } = useMatchWebSocket({
+  const { markSequencesSeen, resetSeenSequences, setLastSequence } = useMatchWebSocket({
     matchId: shouldConnectWs,
     onBall: handleWsBall,
     onInningsUpdate: handleWsInningsUpdate,
@@ -330,26 +344,23 @@ export default function BallSimulatorPage() {
     onResyncRequired: () => {
       const matchId = activeMatchIdRef.current;
       if (!matchId) return;
-      void Promise.all([
-        api.get<{ balls: LiveBall[] }>(`/matches/${matchId}/balls?since=0`),
-        api.get<MatchScorecard>(`/matches/${matchId}/scorecard`),
-      ])
-        .then(([replayRes, scRes]) => {
+      void recoverMatchViaRest(matchId, lastKnownSeqRef.current)
+        .then((res) => {
           if (activeMatchIdRef.current !== matchId) return;
-          setInningsList(scRes.data.innings);
-          setScorecard(scRes.data);
-          setRecentBalls(
-            [...replayRes.data.balls].sort((a, b) => b.sequence - a.sequence),
-          );
-          setTotalBallsInInnings(replayRes.data.balls.length);
-          const seqs = replayRes.data.balls.map((b) => b.sequence);
-          if (seqs.length > 0) markSequencesSeen(seqs);
+          setInningsList(res.scorecard.innings);
+          setScorecard(res.scorecard);
+          if (res.missedBalls.length > 0) {
+            setRecentBalls((prev) => {
+              const merged = mergeBallsBySequence(prev, res.missedBalls);
+              setTotalBallsInInnings((t) => Math.max(t, merged.length));
+              return merged;
+            });
+          }
+          lastKnownSeqRef.current = res.maxSequence;
+          if (res.recoveredSeqs.length > 0) markSequencesSeen(res.recoveredSeqs);
+          if (res.maxSequence > 0) setLastSequence(res.maxSequence);
         })
-        .catch(() => {
-          void refreshMatchData(matchId).then((seqs) => {
-            if (seqs && seqs.length > 0) markSequencesSeen(seqs);
-          });
-        });
+        .catch(() => {});
       void fetchCommentary(matchId, 1, false);
     },
   });

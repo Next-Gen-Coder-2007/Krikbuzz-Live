@@ -72,6 +72,15 @@ export function initRedis(
   attachErrorLog("pub", pubClient);
   attachErrorLog("sub", subClient);
 
+  // Re-subscribe all active match channels automatically after a Redis reconnect/restart
+  subClient.on("ready", () => {
+    if (subscribedChannels.size === 0 || !subClient) return;
+    const channels = Array.from(subscribedChannels);
+    void subClient.subscribe(...channels).catch((err) => {
+      console.warn("[Redis:sub] Failed to resubscribe:", err instanceof Error ? err.message : err);
+    });
+  });
+
   subClient.on("message", (channel: string, rawMessage: string) => {
     if (!channel.startsWith(CHANNEL_PREFIX) || !matchEventHandler) return;
     try {
@@ -131,8 +140,22 @@ export function publishMatchEvent(
     });
 }
 
+// Atomic fixed-window rate limiter Lua script: INCR + conditional PEXPIRE + PTTL in a single step
+const RATE_LIMIT_LUA = `
+local current = redis.call("INCR", KEYS[1])
+if current == 1 then
+  redis.call("PEXPIRE", KEYS[1], ARGV[1])
+end
+local ttl = redis.call("PTTL", KEYS[1])
+if ttl < 0 then
+  redis.call("PEXPIRE", KEYS[1], ARGV[1])
+  ttl = tonumber(ARGV[1])
+end
+return { current, ttl }
+`;
+
 /**
- * Distributed fixed-window chat rate limiter using Redis INCR + PEXPIRE.
+ * Distributed atomic fixed-window chat rate limiter using a Redis Lua script.
  * Returns null if Redis is unavailable so caller can gracefully fall back to in-memory.
  */
 export async function checkRedisChatRateLimit(
@@ -145,18 +168,88 @@ export async function checkRedisChatRateLimit(
 
   const key = `krikbuzz:rl:chat:${matchKey}:${userId}`;
   try {
-    const count = await cmdClient.incr(key);
-    if (count === 1) {
-      await cmdClient.pexpire(key, windowMs);
-    }
+    const result = (await cmdClient.eval(
+      RATE_LIMIT_LUA,
+      1,
+      key,
+      String(windowMs),
+    )) as [number, number];
+
+    const count = Number(result[0]);
+    const ttlMs = Number(result[1]);
+
     if (count > maxMessages) {
-      const ttlMs = await cmdClient.pttl(key);
       const retryAfterSeconds = Math.max(1, Math.ceil(Math.max(ttlMs, 1000) / 1000));
       return { allowed: false, retryAfterSeconds };
     }
     return { allowed: true, retryAfterSeconds: 0 };
   } catch {
     return null;
+  }
+}
+
+const RENEW_LOCK_LUA = `
+if redis.call("GET", KEYS[1]) == ARGV[1] then
+  return redis.call("PEXPIRE", KEYS[1], ARGV[2])
+end
+return 0
+`;
+
+const RELEASE_LOCK_LUA = `
+if redis.call("GET", KEYS[1]) == ARGV[1] then
+  return redis.call("DEL", KEYS[1])
+end
+return 0
+`;
+
+/**
+ * Acquires a distributed leader lease with expiry (NX + PX).
+ * Returns true in single-instance mode when Redis is not configured.
+ */
+export async function acquireDistributedLock(
+  lockKey: string,
+  ttlMs: number,
+): Promise<boolean> {
+  if (!cmdClient || cmdClient.status !== "ready") return true;
+  try {
+    const res = await cmdClient.set(lockKey, INSTANCE_ID, "PX", ttlMs, "NX");
+    return res === "OK";
+  } catch {
+    return true;
+  }
+}
+
+/**
+ * Atomically renews a lease ONLY if this instance still owns it.
+ */
+export async function renewDistributedLock(
+  lockKey: string,
+  ttlMs: number,
+): Promise<boolean> {
+  if (!cmdClient || cmdClient.status !== "ready") return true;
+  try {
+    const res = await cmdClient.eval(
+      RENEW_LOCK_LUA,
+      1,
+      lockKey,
+      INSTANCE_ID,
+      String(ttlMs),
+    );
+    return Number(res) === 1;
+  } catch {
+    return true;
+  }
+}
+
+/**
+ * Atomically releases a lease ONLY if this instance owns it.
+ */
+export async function releaseDistributedLock(lockKey: string): Promise<void> {
+  if (!cmdClient || cmdClient.status !== "ready") return;
+  try {
+    await cmdClient.eval(RELEASE_LOCK_LUA, 1, lockKey, INSTANCE_ID);
+  } catch {
+    // Lease will expire naturally via TTL
   }
 }
 
