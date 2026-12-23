@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import { useNavigate } from "react-router-dom";
 import { AlertCircle, Plus, RefreshCw } from "lucide-react";
 import { api, getApiErrorMessage } from "../../../api/client.ts";
 import { useMessage } from "../../../context/MessageContext.tsx";
@@ -7,10 +8,10 @@ import DeletePlayerDialog from "./DeletePlayerDialog.tsx";
 import PlayerFormModal from "./PlayerFormModal.tsx";
 import PlayersStats from "./PlayersStats.tsx";
 import PlayersTable from "./PlayersTable.tsx";
-import PlayerViewModal from "./PlayerViewModal.tsx";
 import type { Player, PlayerWritePayload } from "./types.ts";
 
 export default function PlayersPage() {
+  const navigate = useNavigate();
   const [players, setPlayers] = useState<Player[]>([]);
   const [loading, setLoading] = useState(true);
   const [fetchError, setFetchError] = useState<string | null>(null);
@@ -21,7 +22,6 @@ export default function PlayersPage() {
     mode: "create" | "edit";
     player: Player | null;
   }>({ open: false, mode: "create", player: null });
-  const [viewingPlayer, setViewingPlayer] = useState<Player | null>(null);
   const [deletingPlayer, setDeletingPlayer] = useState<Player | null>(null);
   const { showError, showSuccess } = useMessage();
 
@@ -150,7 +150,7 @@ export default function PlayersPage() {
           <PlayersTable
             players={players}
             onAddPlayer={openCreateModal}
-            onViewPlayer={setViewingPlayer}
+            onViewPlayer={(p) => navigate(`/admin/players/${p.id}`)}
             onEditPlayer={openEditModal}
             onDeletePlayer={setDeletingPlayer}
           />
@@ -165,12 +165,6 @@ export default function PlayersPage() {
         submitting={submitting}
         onClose={closeFormModal}
         onSave={handleSavePlayer}
-      />
-
-      <PlayerViewModal
-        player={viewingPlayer}
-        onClose={() => setViewingPlayer(null)}
-        onEdit={openEditModal}
       />
 
       <DeletePlayerDialog

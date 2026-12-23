@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import { useNavigate } from "react-router-dom";
 import { AlertCircle, Plus, RefreshCw } from "lucide-react";
 import { api, getApiErrorMessage } from "../../../api/client.ts";
 import { useMessage } from "../../../context/MessageContext.tsx";
@@ -7,10 +8,10 @@ import DeleteTeamDialog from "./DeleteTeamDialog.tsx";
 import TeamFormModal from "./TeamFormModal.tsx";
 import TeamsStats from "./TeamsStats.tsx";
 import TeamsTable from "./TeamsTable.tsx";
-import TeamViewModal from "./TeamViewModal.tsx";
 import type { Team, TeamWritePayload } from "./types.ts";
 
 export default function TeamsPage() {
+  const navigate = useNavigate();
   const [teams, setTeams] = useState<Team[]>([]);
   const [loading, setLoading] = useState(true);
   const [fetchError, setFetchError] = useState<string | null>(null);
@@ -21,7 +22,6 @@ export default function TeamsPage() {
     mode: "create" | "edit";
     team: Team | null;
   }>({ open: false, mode: "create", team: null });
-  const [viewingTeam, setViewingTeam] = useState<Team | null>(null);
   const [deletingTeam, setDeletingTeam] = useState<Team | null>(null);
   const { showError, showSuccess } = useMessage();
 
@@ -152,7 +152,7 @@ export default function TeamsPage() {
           <TeamsTable
             teams={teams}
             onAddTeam={openCreateModal}
-            onViewTeam={setViewingTeam}
+            onViewTeam={(t) => navigate(`/admin/teams/${t.id}`)}
             onEditTeam={openEditModal}
             onDeleteTeam={setDeletingTeam}
           />
@@ -167,12 +167,6 @@ export default function TeamsPage() {
         submitting={submitting}
         onClose={closeFormModal}
         onSave={handleSaveTeam}
-      />
-
-      <TeamViewModal
-        team={viewingTeam}
-        onClose={() => setViewingTeam(null)}
-        onEdit={openEditModal}
       />
 
       <DeleteTeamDialog
