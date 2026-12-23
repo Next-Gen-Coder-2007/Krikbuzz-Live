@@ -282,3 +282,183 @@ export async function generateCommentaryWithGemini(
 
   throw lastErr instanceof Error ? lastErr : new Error("Gemini commentary generation failed.");
 }
+
+const MODERATION_INSTRUCTION = [
+  "You are a strict live cricket fan-chat content moderator.",
+  "Decide whether the user message is safe to publish in a public sports chat.",
+  "Block messages containing hate speech, slurs, harassment, threats, explicit sexual content, severe profanity, scams, or spam.",
+  "Allow normal cricket banter, excitement, cheering, criticism of play/umpiring, and emojis.",
+  "Respond strictly as JSON: { \"allowed\": boolean, \"reason\": string }.",
+].join("\n");
+
+const ABUSIVE_FALLBACK_PATTERNS: RegExp[] = [
+  /\b(fuck|fucking|motherfucker|bitch|asshole|bastard|dickhead|slut|whore)\b/i,
+  /\b(kill yourself|kys|i will kill you|die bitch|rape)\b/i,
+  /\b(nigger|nigga|faggot|retard)\b/i,
+  /(https?:\/\/\S+\s*){3,}/i,
+];
+
+function fallbackModerate(text: string): { allowed: boolean; reason: string | null } {
+  for (const pattern of ABUSIVE_FALLBACK_PATTERNS) {
+    if (pattern.test(text)) {
+      return { allowed: false, reason: "Message violates community guidelines." };
+    }
+  }
+  return { allowed: true, reason: null };
+}
+
+export async function moderateChatMessageWithGemini(
+  text: string,
+): Promise<{ allowed: boolean; reason: string | null; moderatedBy: "gemini" | "fallback" }> {
+  const config = getGeminiConfig();
+  if (!config.apiKey || !isGeminiConfigured()) {
+    return { ...fallbackModerate(text), moderatedBy: "fallback" };
+  }
+
+  const client = getClient(config.apiKey);
+  const timeoutMs = Math.min(config.timeoutMs, 8000);
+
+  try {
+    const timeoutPromise = new Promise<never>((_resolve, reject) => {
+      const timer = setTimeout(() => {
+        reject(new Error(`Gemini moderation timed out after ${timeoutMs}ms.`));
+      }, timeoutMs);
+      timer.unref?.();
+    });
+
+    const response = await Promise.race([
+      client.models.generateContent({
+        model: config.model,
+        contents: JSON.stringify({ message: text }),
+        config: {
+          systemInstruction: MODERATION_INSTRUCTION,
+          responseMimeType: "application/json",
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              allowed: {
+                type: Type.BOOLEAN,
+                description: "True if message is safe to publish, false if abusive/inappropriate.",
+              },
+              reason: {
+                type: Type.STRING,
+                description: "Brief reason if blocked, or empty string if allowed.",
+              },
+            },
+            required: ["allowed", "reason"],
+          },
+          temperature: 0,
+          maxOutputTokens: 80,
+        },
+      }),
+      timeoutPromise,
+    ]);
+
+    const rawText = response.text?.trim();
+    if (!rawText) {
+      throw new Error("Empty moderation response.");
+    }
+
+    const parsed = JSON.parse(rawText) as { allowed?: unknown; reason?: unknown };
+    if (typeof parsed.allowed !== "boolean") {
+      throw new Error("Invalid moderation response schema.");
+    }
+
+    // Even if Gemini allows, double-check hard fallback slurs/threats
+    if (parsed.allowed) {
+      const check = fallbackModerate(text);
+      if (!check.allowed) {
+        return { ...check, moderatedBy: "fallback" };
+      }
+      return { allowed: true, reason: null, moderatedBy: "gemini" };
+    }
+
+    const reason =
+      typeof parsed.reason === "string" && parsed.reason.trim()
+        ? parsed.reason.trim().slice(0, 180)
+        : "Message flagged as inappropriate.";
+    return { allowed: false, reason, moderatedBy: "gemini" };
+  } catch (err) {
+    console.warn(
+      "Gemini chat moderation fallback:",
+      err instanceof Error ? err.message : "Unknown error",
+    );
+    return { ...fallbackModerate(text), moderatedBy: "fallback" };
+  }
+}
+
+const ASK_MATCH_INSTRUCTION = [
+  "You are Krikbuzz Live's grounded cricket statistics assistant.",
+  "Convert ONLY the verified JSON match facts into a single crisp, natural sentence answering the user's question.",
+  "STRICT ANTI-HALLUCINATION RULES:",
+  "- NEVER invent player names, numbers, records, injuries, weather, or events not present in the facts JSON.",
+  "- NEVER change any number from the facts JSON.",
+  "- If the facts JSON does not contain enough information to answer the question, respond exactly with: \"I cannot determine that from the available match data.\"",
+  "- Respond strictly as JSON: { \"answer\": string }.",
+].join("\n");
+
+export async function answerWithVerifiedFactsGemini(
+  question: string,
+  facts: Record<string, unknown>,
+  fallbackAnswer: string,
+): Promise<{ answer: string; generatedBy: "gemini" | "fallback" }> {
+  const config = getGeminiConfig();
+  if (!config.apiKey || !isGeminiConfigured()) {
+    return { answer: fallbackAnswer, generatedBy: "fallback" };
+  }
+
+  const client = getClient(config.apiKey);
+  const timeoutMs = Math.min(config.timeoutMs, 10000);
+
+  try {
+    const timeoutPromise = new Promise<never>((_resolve, reject) => {
+      const timer = setTimeout(() => {
+        reject(new Error(`Gemini ask-match timed out after ${timeoutMs}ms.`));
+      }, timeoutMs);
+      timer.unref?.();
+    });
+
+    const response = await Promise.race([
+      client.models.generateContent({
+        model: config.model,
+        contents: JSON.stringify({ question, verifiedFacts: facts }),
+        config: {
+          systemInstruction: ASK_MATCH_INSTRUCTION,
+          responseMimeType: "application/json",
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              answer: {
+                type: Type.STRING,
+                description: "Natural, factually grounded answer based strictly on verifiedFacts.",
+              },
+            },
+            required: ["answer"],
+          },
+          temperature: 0.2,
+          maxOutputTokens: 120,
+        },
+      }),
+      timeoutPromise,
+    ]);
+
+    const rawText = response.text?.trim();
+    if (!rawText) throw new Error("Empty ask-match response.");
+
+    const parsed = JSON.parse(rawText) as { answer?: unknown };
+    if (typeof parsed.answer !== "string" || !parsed.answer.trim()) {
+      throw new Error("Invalid ask-match response schema.");
+    }
+
+    return {
+      answer: parsed.answer.trim().slice(0, 400),
+      generatedBy: "gemini",
+    };
+  } catch (err) {
+    console.warn(
+      "Gemini ask-match fallback:",
+      err instanceof Error ? err.message : "Unknown error",
+    );
+    return { answer: fallbackAnswer, generatedBy: "fallback" };
+  }
+}

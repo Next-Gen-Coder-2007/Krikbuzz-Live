@@ -20,6 +20,8 @@ import {
   broadcastMatchCompleted,
 } from "../websocket/matchSocket.js";
 import { scheduleBallCommentary } from "../services/commentary.service.js";
+import { handleBallCommittedForPredictions } from "../services/prediction.service.js";
+import { resolveMatchIdOrDemo } from "../services/demoSimulator.service.js";
 
 const startInningsSchema = z.object({
   inningsNumber: z.number().int().min(1).max(4).optional(),
@@ -57,6 +59,16 @@ const completeInningsSchema = z.object({
 });
 
 const ballHistoryQuerySchema = z.object({
+  since: z
+    .string()
+    .trim()
+    .regex(/^\d+$/, "since must be a non-negative integer.")
+    .transform((val) => Number(val))
+    .refine(
+      (val) => Number.isSafeInteger(val) && val >= 0,
+      "since must be a non-negative integer.",
+    )
+    .optional(),
   inningsNumber: z.coerce.number().int().min(1).max(4).optional(),
   over: z.coerce.number().int().min(0).optional(),
   page: z.coerce.number().int().min(1).optional().default(1),
@@ -85,13 +97,18 @@ function handleError(err: unknown, res: Parameters<RequestHandler>[1], fallback:
 
 export const listMatchInnings: RequestHandler = async (req, res) => {
   const matchId = getStringParam(req.params.matchId);
-  if (!matchId || !mongoose.Types.ObjectId.isValid(matchId)) {
+  if (!matchId) {
     res.status(400).json({ error: "Invalid match ID." });
     return;
   }
 
   try {
-    const innings = await Innings.find({ matchId }).sort({ inningsNumber: 1 });
+    const resolvedMatchId = await resolveMatchIdOrDemo(matchId);
+    if (!mongoose.Types.ObjectId.isValid(resolvedMatchId)) {
+      res.status(400).json({ error: "Invalid match ID." });
+      return;
+    }
+    const innings = await Innings.find({ matchId: resolvedMatchId }).sort({ inningsNumber: 1 });
     res.status(200).json({ innings: innings.map(formatInnings) });
   } catch (err) {
     handleError(err, res, "Failed to fetch innings.");
@@ -101,13 +118,18 @@ export const listMatchInnings: RequestHandler = async (req, res) => {
 export const getMatchInnings: RequestHandler = async (req, res) => {
   const matchId = getStringParam(req.params.matchId);
   const inningsNumber = parseInningsNumber(req.params.inningsNumber);
-  if (!matchId || !mongoose.Types.ObjectId.isValid(matchId) || inningsNumber === null) {
+  if (!matchId || inningsNumber === null) {
     res.status(400).json({ error: "Invalid match ID or innings number." });
     return;
   }
 
   try {
-    const innings = await Innings.findOne({ matchId, inningsNumber });
+    const resolvedMatchId = await resolveMatchIdOrDemo(matchId);
+    if (!mongoose.Types.ObjectId.isValid(resolvedMatchId)) {
+      res.status(400).json({ error: "Invalid match ID." });
+      return;
+    }
+    const innings = await Innings.findOne({ matchId: resolvedMatchId, inningsNumber });
     if (!innings) {
       res.status(404).json({ error: `Innings ${inningsNumber} not found.` });
       return;
@@ -171,8 +193,9 @@ export const recordMatchBall: RequestHandler = async (req, res) => {
       if ("matchCompleted" in result && result.matchCompleted && result.matchResult) {
         broadcastMatchCompleted(matchId, result.matchResult);
       }
-      // Async non-blocking commentary generation (never delays scoring response)
+      // Async non-blocking commentary & prediction hooks (never delay scoring response)
       scheduleBallCommentary(matchId, result.ball, result.innings);
+      void handleBallCommittedForPredictions(matchId, result.ball);
     }
     res.status(result.idempotentReplay ? 200 : 201).json(result);
   } catch (err) {
@@ -274,7 +297,8 @@ export const getMatchBallHistory: RequestHandler = async (req, res) => {
   }
 
   try {
-    const result = await getBallHistory(matchId, parsed.data);
+    const resolvedMatchId = await resolveMatchIdOrDemo(matchId);
+    const result = await getBallHistory(resolvedMatchId, parsed.data);
     res.status(200).json(result);
   } catch (err) {
     handleError(err, res, "Failed to fetch ball history.");
@@ -289,7 +313,8 @@ export const getMatchScorecard: RequestHandler = async (req, res) => {
   }
 
   try {
-    const scorecard = await buildScorecard(matchId);
+    const resolvedMatchId = await resolveMatchIdOrDemo(matchId);
+    const scorecard = await buildScorecard(resolvedMatchId);
     res.status(200).json(scorecard);
   } catch (err) {
     handleError(err, res, "Failed to build scorecard.");

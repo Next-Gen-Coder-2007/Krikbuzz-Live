@@ -26,6 +26,7 @@ import {
   deleteCommentaryForMatch,
   scheduleBallCommentary,
 } from "./commentary.service.js";
+import { handleBallCommittedForPredictions } from "./prediction.service.js";
 
 export const DEMO_MATCH_TITLE = "Krikbuzz Live Demo Match";
 const DEFAULT_INTERVAL_MS = 2000;
@@ -466,9 +467,22 @@ async function runTick(adminUserId: string): Promise<void> {
         return;
       }
 
-      // Never delete or reset a completed match! Preserve it permanently in history and stop cleanly.
-      stopDemoSimulator();
-      state.lastError = null;
+      // If simulating a user-selected real match, stop cleanly so real history is never overwritten
+      if (state.isCustomMatch) {
+        stopDemoSimulator();
+        state.lastError = null;
+        return;
+      }
+
+      // Always-live demo loop: pause briefly so fans can view the Winner Banner,
+      // then preserve the completed match permanently and start a fresh demo match.
+      if (state.pendingResetTicks < 3) {
+        state.pendingResetTicks += 1;
+        return;
+      }
+      state.pendingResetTicks = 0;
+      const freshMatchId = await createFreshDemoMatch(adminUserId);
+      await startNextDemoInnings(freshMatchId, 1);
       return;
     }
 
@@ -540,10 +554,16 @@ async function runTick(adminUserId: string): Promise<void> {
       broadcastBallRecorded(matchId, result.ball, result.innings);
       if ("matchCompleted" in result && result.matchCompleted && result.matchResult) {
         broadcastMatchCompleted(matchId, result.matchResult);
-        // Stop automatically once a match completes (completed matches are permanently locked!)
-        stopDemoSimulator();
+        if (state.isCustomMatch) {
+          // Stop cleanly for user-selected real matches
+          stopDemoSimulator();
+        } else {
+          // Keep always-live demo simulator running; pause 3 ticks before starting a fresh match
+          state.pendingResetTicks = 0;
+        }
       }
       scheduleBallCommentary(matchId, result.ball, result.innings);
+      void handleBallCommittedForPredictions(matchId, result.ball);
       state.deliveriesGenerated += 1;
     }
     state.lastError = null;
@@ -601,6 +621,21 @@ export async function startDemoSimulator(
   void runTick(userId);
 
   return getDemoSimulatorStatus();
+}
+
+export async function startDemoSimulatorOnBoot(): Promise<void> {
+  if (state.running && state.timer) return;
+  try {
+    const adminId = await resolveAdminUserId();
+    const status = await startDemoSimulator(adminId, DEFAULT_INTERVAL_MS);
+    console.log(
+      `Demo simulator started automatically (matchId=${status.matchId}, interval=${status.intervalMs}ms)`,
+    );
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : "Unknown error";
+    state.lastError = msg;
+    console.warn(`Demo simulator auto-start skipped: ${msg}`);
+  }
 }
 
 export function stopDemoSimulator() {

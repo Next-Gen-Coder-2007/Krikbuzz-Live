@@ -5,6 +5,44 @@ import {
   CHAT_MESSAGE_STATUSES,
   ChatMessage,
 } from "../models/chatMessage.model.js";
+import { User } from "../models/user.model.js";
+import { resolveMatchIdOrDemo } from "../services/demoSimulator.service.js";
+import { moderateChatMessageWithGemini } from "../services/gemini.service.js";
+import { broadcastChatMessage } from "../websocket/matchSocket.js";
+
+// Per-user + per-match sliding-window rate limiter: max 5 messages per 10 seconds
+// (Use Redis INCR/EXPIRE or sorted set when scaling to multiple backend instances)
+const CHAT_RATE_LIMIT_MAX = 5;
+const CHAT_RATE_LIMIT_WINDOW_MS = 10_000;
+const chatRateBuckets = new Map<string, number[]>();
+
+function checkChatRateLimit(userId: string, matchKey: string): { allowed: boolean; retryAfterSeconds: number } {
+  const key = `${userId}:${matchKey}`;
+  const now = Date.now();
+  const windowStart = now - CHAT_RATE_LIMIT_WINDOW_MS;
+  const recent = (chatRateBuckets.get(key) ?? []).filter((ts) => ts > windowStart);
+
+  if (recent.length >= CHAT_RATE_LIMIT_MAX) {
+    const oldest = recent[0]!;
+    const retryAfterSeconds = Math.max(1, Math.ceil((oldest + CHAT_RATE_LIMIT_WINDOW_MS - now) / 1000));
+    chatRateBuckets.set(key, recent);
+    return { allowed: false, retryAfterSeconds };
+  }
+
+  recent.push(now);
+  chatRateBuckets.set(key, recent);
+
+  // Light opportunistic cleanup so the map stays bounded
+  if (chatRateBuckets.size > 5000) {
+    for (const [k, timestamps] of chatRateBuckets.entries()) {
+      const alive = timestamps.filter((ts) => ts > windowStart);
+      if (alive.length === 0) chatRateBuckets.delete(k);
+      else chatRateBuckets.set(k, alive);
+    }
+  }
+
+  return { allowed: true, retryAfterSeconds: 0 };
+}
 
 const listQuerySchema = z.object({
   status: z.enum(["all", ...CHAT_MESSAGE_STATUSES]).optional().default("all"),
@@ -22,6 +60,172 @@ const createMessageSchema = z.object({
   matchId: z.string().trim().optional(),
   message: z.string().trim().min(1, "Message cannot be empty.").max(400),
 });
+
+const matchChatListQuerySchema = z.object({
+  limit: z.coerce.number().int().min(1).max(100).optional().default(50),
+});
+
+const matchChatPostSchema = z.object({
+  message: z.string().trim().min(1, "Message cannot be empty.").max(400),
+});
+
+async function handleModeratedChatPost(
+  res: Parameters<RequestHandler>[1],
+  user: { id: string; role: "fan" | "admin"; name?: string },
+  matchObjectId: mongoose.Types.ObjectId | null,
+  messageText: string,
+): Promise<void> {
+  const matchKey = matchObjectId ? matchObjectId.toString() : "global";
+
+  // 1. Per-user & per-match rate limit (5 messages per 10 seconds)
+  const rate = checkChatRateLimit(user.id, matchKey);
+  if (!rate.allowed) {
+    res.setHeader("Retry-After", String(rate.retryAfterSeconds));
+    res.status(429).json({
+      error: `Rate limit exceeded: max ${CHAT_RATE_LIMIT_MAX} messages per 10 seconds. Try again in ${rate.retryAfterSeconds}s.`,
+    });
+    return;
+  }
+
+  // 2. Gemini content moderation (NEVER broadcast before passing moderation)
+  const moderation = await moderateChatMessageWithGemini(messageText);
+
+  const dbUser = await User.findById(user.id).select("name").lean();
+  const userName = dbUser?.name || user.name || (user.role === "admin" ? "Admin" : "Fan");
+
+  if (!moderation.allowed) {
+    // Store as hidden for admin audit log; never publish or broadcast to fans
+    await ChatMessage.create({
+      matchId: matchObjectId,
+      userId: new mongoose.Types.ObjectId(user.id),
+      userName,
+      userRole: user.role,
+      message: messageText,
+      status: "hidden",
+      flaggedReason: moderation.reason || "Flagged as abusive by moderation.",
+    });
+
+    res.status(422).json({
+      error: moderation.reason || "Message rejected by content moderation.",
+      moderatedBy: moderation.moderatedBy,
+    });
+    return;
+  }
+
+  // 3. Persist allowed message & broadcast over WebSocket
+  const created = await ChatMessage.create({
+    matchId: matchObjectId,
+    userId: new mongoose.Types.ObjectId(user.id),
+    userName,
+    userRole: user.role,
+    message: messageText,
+    status: "visible",
+  });
+
+  const payload = {
+    id: created._id.toString(),
+    matchId: matchObjectId ? matchObjectId.toString() : null,
+    userId: created.userId.toString(),
+    userName: created.userName,
+    userRole: created.userRole,
+    message: created.message,
+    status: created.status,
+    createdAt: created.createdAt.toISOString(),
+  };
+
+  if (matchObjectId) {
+    broadcastChatMessage(matchObjectId.toString(), payload);
+  }
+
+  res.status(201).json({
+    message: payload,
+    moderatedBy: moderation.moderatedBy,
+  });
+}
+
+export const listMatchChat: RequestHandler = async (req, res) => {
+  const rawMatchId = typeof req.params.matchId === "string" ? req.params.matchId.trim() : "";
+  if (!rawMatchId) {
+    res.status(400).json({ error: "Invalid match ID." });
+    return;
+  }
+
+  const parsed = matchChatListQuerySchema.safeParse(req.query);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message ?? "Invalid query." });
+    return;
+  }
+
+  try {
+    const resolvedMatchId = await resolveMatchIdOrDemo(rawMatchId);
+    if (!mongoose.Types.ObjectId.isValid(resolvedMatchId)) {
+      res.status(400).json({ error: "Invalid match ID." });
+      return;
+    }
+
+    const docs = await ChatMessage.find({
+      matchId: new mongoose.Types.ObjectId(resolvedMatchId),
+      status: "visible",
+    })
+      .sort({ createdAt: -1 })
+      .limit(parsed.data.limit)
+      .lean();
+
+    res.status(200).json({
+      messages: docs.reverse().map((m) => ({
+        id: m._id.toString(),
+        matchId: m.matchId ? m.matchId.toString() : null,
+        userId: m.userId.toString(),
+        userName: m.userName,
+        userRole: m.userRole,
+        message: m.message,
+        status: m.status,
+        createdAt: m.createdAt.toISOString(),
+      })),
+    });
+  } catch (err) {
+    console.error("Failed to fetch match chat:", err);
+    res.status(500).json({ error: "Failed to load match chat." });
+  }
+};
+
+export const postMatchChat: RequestHandler = async (req, res) => {
+  const user = res.locals.user as { id: string; role: "fan" | "admin"; name?: string } | undefined;
+  if (!user) {
+    res.status(401).json({ error: "Authentication required." });
+    return;
+  }
+
+  const rawMatchId = typeof req.params.matchId === "string" ? req.params.matchId.trim() : "";
+  if (!rawMatchId) {
+    res.status(400).json({ error: "Invalid match ID." });
+    return;
+  }
+
+  const parsed = matchChatPostSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message ?? "Invalid message." });
+    return;
+  }
+
+  try {
+    const resolvedMatchId = await resolveMatchIdOrDemo(rawMatchId);
+    if (!mongoose.Types.ObjectId.isValid(resolvedMatchId)) {
+      res.status(400).json({ error: "Invalid match ID." });
+      return;
+    }
+
+    await handleModeratedChatPost(
+      res,
+      user,
+      new mongoose.Types.ObjectId(resolvedMatchId),
+      parsed.data.message,
+    );
+  } catch (err) {
+    console.error("Failed to post match chat message:", err);
+    res.status(500).json({ error: "Failed to post message." });
+  }
+};
 
 export const listModerationMessages: RequestHandler = async (req, res) => {
   const parsed = listQuerySchema.safeParse(req.query);
@@ -108,29 +312,16 @@ export const createChatMessage: RequestHandler = async (req, res) => {
     return;
   }
 
-  const matchId =
-    parsed.data.matchId && mongoose.Types.ObjectId.isValid(parsed.data.matchId)
-      ? new mongoose.Types.ObjectId(parsed.data.matchId)
-      : null;
-
   try {
-    const created = await ChatMessage.create({
-      matchId,
-      userId: new mongoose.Types.ObjectId(user.id),
-      userName: user.name || (user.role === "admin" ? "Admin" : "Fan"),
-      userRole: user.role,
-      message: parsed.data.message,
-      status: "visible",
-    });
+    let matchObjectId: mongoose.Types.ObjectId | null = null;
+    if (parsed.data.matchId) {
+      const resolved = await resolveMatchIdOrDemo(parsed.data.matchId);
+      if (mongoose.Types.ObjectId.isValid(resolved)) {
+        matchObjectId = new mongoose.Types.ObjectId(resolved);
+      }
+    }
 
-    res.status(201).json({
-      message: {
-        id: created._id.toString(),
-        message: created.message,
-        status: created.status,
-        createdAt: created.createdAt.toISOString(),
-      },
-    });
+    await handleModeratedChatPost(res, user, matchObjectId, parsed.data.message);
   } catch (err) {
     console.error("Failed to create chat message:", err);
     res.status(500).json({ error: "Failed to post message." });

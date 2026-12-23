@@ -5,17 +5,28 @@ import { Ball } from "../models/ball.model.js";
 import { Innings } from "../models/innings.model.js";
 import { formatBall, formatInnings } from "../services/scoring.service.js";
 
+type ClientSyncState = "synchronizing" | "live";
+
+interface BufferedEvent {
+  sequence: number | null;
+  payload: Record<string, unknown>;
+}
+
 interface MatchClient {
   ws: WebSocket;
   matchId: string;
   ip: string;
   isAlive: boolean;
+  state: ClientSyncState;
+  buffer: BufferedEvent[];
+  bufferOverflow: boolean;
 }
 
 const rooms = new Map<string, Set<MatchClient>>();
 const matchCycles = new Map<string, string>();
 const ipConnections = new Map<string, number>();
 const MAX_REPLAY_BALLS = 200;
+const MAX_SYNC_BUFFER = 200;
 const MAX_WS_PAYLOAD_BYTES = 4096;
 const MAX_CONNECTIONS_PER_IP = 20;
 const MAX_TOTAL_CONNECTIONS = 1000;
@@ -76,15 +87,33 @@ function safeSend(ws: WebSocket, payload: unknown): void {
   }
 }
 
-function broadcastToMatch(matchId: string, payload: unknown): void {
+function broadcastToMatch(
+  matchId: string,
+  payload: Record<string, unknown>,
+  sequence: number | null = null,
+): void {
   const room = rooms.get(matchId);
   if (!room || room.size === 0) return;
 
-  const serialized = JSON.stringify(payload);
+  let serialized: string | null = null;
   for (const client of room) {
-    if (client.ws.readyState === WebSocket.OPEN) {
-      client.ws.send(serialized);
+    if (client.ws.readyState !== WebSocket.OPEN) continue;
+
+    // Buffer live events while the client is replaying historical events to prevent out-of-order delivery
+    if (client.state === "synchronizing") {
+      if (client.buffer.length >= MAX_SYNC_BUFFER) {
+        client.bufferOverflow = true;
+        client.buffer.length = 0;
+      } else if (!client.bufferOverflow) {
+        client.buffer.push({ sequence, payload });
+      }
+      continue;
     }
+
+    if (serialized === null) {
+      serialized = JSON.stringify(payload);
+    }
+    client.ws.send(serialized);
   }
 }
 
@@ -94,14 +123,18 @@ export function broadcastBallRecorded(
   innings: Record<string, unknown>,
 ): void {
   const cycleId = getMatchCycleId(matchId);
-  broadcastToMatch(matchId, {
-    type: "ball",
+  broadcastToMatch(
     matchId,
-    ...(cycleId ? { cycleId } : {}),
-    sequence: ball.sequence,
-    ball,
-    innings,
-  });
+    {
+      type: "ball",
+      matchId,
+      ...(cycleId ? { cycleId } : {}),
+      sequence: ball.sequence,
+      ball,
+      innings,
+    },
+    ball.sequence,
+  );
 }
 
 export function broadcastInningsUpdated(
@@ -151,6 +184,32 @@ export function broadcastMatchCompleted(
     ...(cycleId ? { cycleId } : {}),
     status: "completed",
     result,
+  });
+}
+
+export function broadcastPredictionsUpdated(
+  matchId: string,
+  payload: Record<string, unknown>,
+): void {
+  const cycleId = getMatchCycleId(matchId);
+  broadcastToMatch(matchId, {
+    type: "predictions_updated",
+    matchId,
+    ...(cycleId ? { cycleId } : {}),
+    ...payload,
+  });
+}
+
+export function broadcastChatMessage(
+  matchId: string,
+  chatMessage: Record<string, unknown>,
+): void {
+  const cycleId = getMatchCycleId(matchId);
+  broadcastToMatch(matchId, {
+    type: "chat_message",
+    matchId,
+    ...(cycleId ? { cycleId } : {}),
+    message: chatMessage,
   });
 }
 
@@ -219,7 +278,16 @@ export function attachMatchWebSocket(
     const since =
       sinceRaw !== null && /^\d+$/.test(sinceRaw) ? Number.parseInt(sinceRaw, 10) : null;
 
-    const client: MatchClient = { ws, matchId, ip: clientIp, isAlive: true };
+    // Step 1: Register the socket in a synchronizing state (live events are buffered)
+    const client: MatchClient = {
+      ws,
+      matchId,
+      ip: clientIp,
+      isAlive: true,
+      state: "synchronizing",
+      buffer: [],
+      bufferOverflow: false,
+    };
     addClientToRoom(client);
 
     // Public read-only live stream: ignore incoming client frames safely
@@ -232,10 +300,12 @@ export function attachMatchWebSocket(
     });
 
     ws.on("close", () => {
+      client.buffer = [];
       removeClientFromRoom(client);
     });
 
     ws.on("error", () => {
+      client.buffer = [];
       removeClientFromRoom(client);
     });
 
@@ -243,13 +313,18 @@ export function attachMatchWebSocket(
       const matchObjectId = new mongoose.Types.ObjectId(matchId);
       const cycleId = getMatchCycleId(matchId);
 
+      // Step 3: Read historical events after the client's last sequence
       const latestBall = await Ball.findOne({ matchId: matchObjectId })
         .sort({ sequence: -1 })
         .select("sequence")
         .lean();
       const latestSequence = latestBall?.sequence ?? 0;
 
-      // Replay missed deliveries in ascending sequence order (or request full resync if window exceeded)
+      if (ws.readyState !== WebSocket.OPEN) return;
+
+      let lastSentSequence = since ?? latestSequence;
+
+      // Step 4: Send missed events in ascending sequence order using type: "ball" contract
       if (since !== null && since < latestSequence) {
         const missedBalls = await Ball.find({
           matchId: matchObjectId,
@@ -263,7 +338,11 @@ export function attachMatchWebSocket(
           .populate("wicket.playerOut", "displayName fullName")
           .populate("wicket.fielder", "displayName fullName");
 
+        if (ws.readyState !== WebSocket.OPEN) return;
+
         if (missedBalls.length > MAX_REPLAY_BALLS) {
+          client.buffer = [];
+          client.state = "live";
           safeSend(ws, {
             type: "resync_required",
             matchId,
@@ -276,27 +355,77 @@ export function attachMatchWebSocket(
 
         for (const ball of missedBalls) {
           safeSend(ws, {
-            type: "replay_ball",
+            type: "ball",
+            replayed: true,
             matchId,
             ...(cycleId ? { cycleId } : {}),
             sequence: ball.sequence,
             ball: formatBall(ball),
           });
+          if (ball.sequence > lastSentSequence) {
+            lastSentSequence = ball.sequence;
+          }
         }
       }
 
+      // Step 5: Send a consistent snapshot / synchronization marker
       const inningsList = await Innings.find({ matchId: matchObjectId }).sort({
         inningsNumber: 1,
       });
+
+      if (ws.readyState !== WebSocket.OPEN) return;
 
       safeSend(ws, {
         type: "snapshot",
         matchId,
         ...(cycleId ? { cycleId } : {}),
-        lastSequence: latestSequence,
+        lastSequence: Math.max(latestSequence, lastSentSequence),
         innings: inningsList.map(formatInnings),
       });
+
+      // Step 6: Flush buffered live events in ascending sequence order (or request REST resync on overflow)
+      if (client.bufferOverflow) {
+        client.buffer = [];
+        client.bufferOverflow = false;
+        client.state = "live";
+        safeSend(ws, {
+          type: "resync_required",
+          matchId,
+          ...(cycleId ? { cycleId } : {}),
+          latestSequence: Math.max(latestSequence, lastSentSequence),
+          reason: "sync_buffer_overflow",
+        });
+        return;
+      }
+
+      const bufferedBalls = client.buffer
+        .filter(
+          (evt): evt is BufferedEvent & { sequence: number } =>
+            evt.sequence !== null && evt.sequence > lastSentSequence,
+        )
+        .sort((a, b) => a.sequence - b.sequence);
+      const bufferedOthers = client.buffer.filter((evt) => evt.sequence === null);
+      client.buffer = [];
+
+      const flushedSequences = new Set<number>();
+      for (const evt of bufferedBalls) {
+        if (flushedSequences.has(evt.sequence)) continue;
+        flushedSequences.add(evt.sequence);
+        safeSend(ws, evt.payload);
+        if (evt.sequence > lastSentSequence) {
+          lastSentSequence = evt.sequence;
+        }
+      }
+
+      for (const evt of bufferedOthers) {
+        safeSend(ws, evt.payload);
+      }
+
+      // Step 7: Switch connection into normal live mode
+      client.state = "live";
     } catch (err) {
+      client.buffer = [];
+      client.state = "live";
       console.error("WebSocket initial sync error:", err);
       safeSend(ws, { type: "error", message: "Failed to sync match state." });
     }

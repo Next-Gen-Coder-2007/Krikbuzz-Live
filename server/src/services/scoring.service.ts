@@ -877,6 +877,7 @@ export async function completeInnings(
 export async function getBallHistory(
   matchId: string,
   options: {
+    since?: number | undefined;
     inningsNumber?: number | undefined;
     over?: number | undefined;
     page?: number | undefined;
@@ -888,6 +889,22 @@ export async function getBallHistory(
   const filter: Record<string, unknown> = { matchId: matchObjectId };
   if (options.inningsNumber !== undefined) filter.inningsNumber = options.inningsNumber;
   if (options.over !== undefined) filter.over = options.over;
+
+  // Sequence-based replay contract: return every ball after `since` in ascending order without pagination
+  if (options.since !== undefined) {
+    filter.sequence = { $gt: options.since };
+    const balls = await Ball.find(filter)
+      .sort({ sequence: 1 })
+      .populate("striker", "displayName fullName role")
+      .populate("nonStriker", "displayName fullName role")
+      .populate("bowler", "displayName fullName role")
+      .populate("wicket.playerOut", "displayName fullName")
+      .populate("wicket.fielder", "displayName fullName");
+
+    return {
+      balls: balls.map(formatBall),
+    };
+  }
 
   const page = options.page ?? 1;
   const limit = options.limit ?? 30;

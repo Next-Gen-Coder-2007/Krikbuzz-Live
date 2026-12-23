@@ -5,6 +5,7 @@ import { getCommentaryQueueStats } from "../services/commentary.queue.js";
 import { listMatchCommentary } from "../services/commentary.service.js";
 import { COMMENTARY_TYPES } from "../services/commentary.types.js";
 import { getGeminiMetrics } from "../services/gemini.service.js";
+import { resolveMatchIdOrDemo } from "../services/demoSimulator.service.js";
 
 const commentaryQuerySchema = z.object({
   inningsNumber: z.coerce.number().int().min(1).max(4).optional(),
@@ -15,7 +16,7 @@ const commentaryQuerySchema = z.object({
 
 export const getMatchCommentary: RequestHandler = async (req, res) => {
   const matchId = typeof req.params.matchId === "string" ? req.params.matchId.trim() : "";
-  if (!matchId || !mongoose.Types.ObjectId.isValid(matchId)) {
+  if (!matchId) {
     res.status(400).json({ error: "Invalid match ID." });
     return;
   }
@@ -29,7 +30,12 @@ export const getMatchCommentary: RequestHandler = async (req, res) => {
   }
 
   try {
-    const result = await listMatchCommentary(matchId, parsed.data);
+    const resolvedMatchId = await resolveMatchIdOrDemo(matchId);
+    if (!mongoose.Types.ObjectId.isValid(resolvedMatchId)) {
+      res.status(400).json({ error: "Invalid match ID." });
+      return;
+    }
+    const result = await listMatchCommentary(resolvedMatchId, parsed.data);
     res.status(200).json(result);
   } catch (err) {
     console.error("Failed to fetch commentary:", err);

@@ -1,0 +1,409 @@
+import mongoose from "mongoose";
+import { Ball } from "../models/ball.model.js";
+import { Innings } from "../models/innings.model.js";
+import { Match } from "../models/match.model.js";
+import {
+  PREDICTION_BUCKETS,
+  Prediction,
+  type PredictionBucket,
+} from "../models/prediction.model.js";
+import { broadcastPredictionsUpdated } from "../websocket/matchSocket.js";
+import { ScoringRuleError } from "./scoring.engine.js";
+
+const BUCKET_INDEX: Record<PredictionBucket, number> = {
+  "0-5": 0,
+  "6-10": 1,
+  "11+": 2,
+};
+
+export function getBucketForRuns(runs: number): PredictionBucket {
+  if (runs <= 5) return "0-5";
+  if (runs <= 10) return "6-10";
+  return "11+";
+}
+
+export function calculatePredictionPoints(
+  predicted: PredictionBucket,
+  actual: PredictionBucket,
+): number {
+  const diff = Math.abs(BUCKET_INDEX[predicted] - BUCKET_INDEX[actual]);
+  if (diff === 0) return 10;
+  if (diff === 1) return 3;
+  return 0;
+}
+
+export async function submitPrediction(
+  userId: string,
+  matchId: string,
+  input: {
+    inningsNumber: number;
+    over: number;
+    bucket: PredictionBucket;
+  },
+) {
+  if (!mongoose.Types.ObjectId.isValid(matchId)) {
+    throw new ScoringRuleError("Invalid match ID.", 400);
+  }
+  if (!mongoose.Types.ObjectId.isValid(userId)) {
+    throw new ScoringRuleError("Invalid user ID.", 401);
+  }
+
+  const matchObjectId = new mongoose.Types.ObjectId(matchId);
+  const userObjectId = new mongoose.Types.ObjectId(userId);
+
+  const [match, innings] = await Promise.all([
+    Match.findById(matchObjectId).select("status format").lean(),
+    Innings.findOne({ matchId: matchObjectId, inningsNumber: input.inningsNumber })
+      .select("status legalBalls maxOvers")
+      .lean(),
+  ]);
+
+  if (!match) {
+    throw new ScoringRuleError("Match not found.", 404);
+  }
+  if (match.status === "completed") {
+    throw new ScoringRuleError("Predictions are closed for completed matches.", 409);
+  }
+  if (!innings) {
+    throw new ScoringRuleError(`Innings ${input.inningsNumber} has not started yet.`, 400);
+  }
+  if (innings.status !== "in_progress") {
+    throw new ScoringRuleError(`Innings ${input.inningsNumber} is already completed.`, 409);
+  }
+  if (innings.maxOvers !== null && input.over >= innings.maxOvers) {
+    throw new ScoringRuleError(
+      `Over ${input.over + 1} exceeds the maximum ${innings.maxOvers} overs.`,
+      400,
+    );
+  }
+
+  // Predictions lock the moment ANY delivery (legal or extra) is recorded in that over
+  const overStarted = await Ball.exists({
+    matchId: matchObjectId,
+    inningsNumber: input.inningsNumber,
+    over: input.over,
+  });
+  if (overStarted) {
+    throw new ScoringRuleError(
+      `Predictions for Over ${input.over + 1} are locked because the over has already started.`,
+      409,
+    );
+  }
+
+  try {
+    const created = await Prediction.create({
+      userId: userObjectId,
+      matchId: matchObjectId,
+      inningsNumber: input.inningsNumber,
+      over: input.over,
+      bucket: input.bucket,
+      status: "open",
+      points: 0,
+    });
+
+    return {
+      prediction: {
+        id: created._id.toString(),
+        matchId: created.matchId.toString(),
+        inningsNumber: created.inningsNumber,
+        over: created.over,
+        bucket: created.bucket,
+        actualRuns: created.actualRuns,
+        actualBucket: created.actualBucket,
+        points: created.points,
+        status: created.status,
+        createdAt: created.createdAt.toISOString(),
+      },
+    };
+  } catch (err: unknown) {
+    const code = (err as { code?: number })?.code;
+    if (code === 11000) {
+      throw new ScoringRuleError(
+        `You already submitted a prediction for Over ${input.over + 1}.`,
+        409,
+      );
+    }
+    throw err;
+  }
+}
+
+/**
+ * Atomically locks all open predictions for an over as soon as the over starts.
+ */
+export async function lockPredictionsForOver(
+  matchId: string,
+  inningsNumber: number,
+  over: number,
+): Promise<number> {
+  if (!mongoose.Types.ObjectId.isValid(matchId)) return 0;
+  const result = await Prediction.updateMany(
+    {
+      matchId: new mongoose.Types.ObjectId(matchId),
+      inningsNumber,
+      over,
+      status: "open",
+    },
+    { $set: { status: "locked" } },
+  );
+  if (result.modifiedCount > 0) {
+    broadcastPredictionsUpdated(matchId, {
+      inningsNumber,
+      over,
+      action: "locked",
+      lockedCount: result.modifiedCount,
+    });
+  }
+  return result.modifiedCount;
+}
+
+/**
+ * Scores all predictions for a completed over using ALL stored Ball records
+ * (including wides, no-balls, byes, leg-byes, and penalties).
+ */
+export async function scorePredictionsForOver(
+  matchId: string,
+  inningsNumber: number,
+  over: number,
+): Promise<{ scoredCount: number; actualRuns: number; actualBucket: PredictionBucket } | null> {
+  if (!mongoose.Types.ObjectId.isValid(matchId)) return null;
+  const matchObjectId = new mongoose.Types.ObjectId(matchId);
+
+  const pending = await Prediction.find({
+    matchId: matchObjectId,
+    inningsNumber,
+    over,
+    status: { $in: ["open", "locked"] },
+  })
+    .select("_id bucket")
+    .lean();
+
+  if (pending.length === 0) return null;
+
+  // Sum totalRuns across EVERY ball document in this over (never assume only 6 deliveries!)
+  const [agg] = await Ball.aggregate<{ totalRuns: number }>([
+    {
+      $match: {
+        matchId: matchObjectId,
+        inningsNumber,
+        over,
+      },
+    },
+    {
+      $group: {
+        _id: null,
+        totalRuns: { $sum: "$totalRuns" },
+      },
+    },
+  ]);
+
+  const actualRuns = agg?.totalRuns ?? 0;
+  const actualBucket = getBucketForRuns(actualRuns);
+
+  const ops = pending.map((pred) => {
+    const pts = calculatePredictionPoints(pred.bucket as PredictionBucket, actualBucket);
+    return {
+      updateOne: {
+        filter: { _id: pred._id, status: { $in: ["open", "locked"] as const } },
+        update: {
+          $set: {
+            actualRuns,
+            actualBucket,
+            points: pts,
+            status: "scored" as const,
+          },
+        },
+      },
+    };
+  });
+
+  const bulkResult = await Prediction.bulkWrite(ops);
+  const scoredCount = bulkResult.modifiedCount;
+
+  if (scoredCount > 0) {
+    broadcastPredictionsUpdated(matchId, {
+      inningsNumber,
+      over,
+      action: "scored",
+      scoredCount,
+      actualRuns,
+      actualBucket,
+    });
+  }
+
+  return { scoredCount, actualRuns, actualBucket };
+}
+
+/**
+ * Safely hooks into ball-commit events without ever failing the official scoring path.
+ */
+export async function handleBallCommittedForPredictions(
+  matchId: string,
+  ball: Record<string, unknown>,
+): Promise<void> {
+  try {
+    const inningsNumber = Number(ball.inningsNumber ?? 0);
+    const over = Number(ball.over ?? -1);
+    if (!Number.isInteger(inningsNumber) || inningsNumber < 1 || !Number.isInteger(over) || over < 0) {
+      return;
+    }
+
+    // Lock open predictions atomically on any delivery in the over
+    await lockPredictionsForOver(matchId, inningsNumber, over);
+
+    // Score predictions only once the over is completed
+    if (Boolean(ball.overCompleted)) {
+      await scorePredictionsForOver(matchId, inningsNumber, over);
+    }
+  } catch (err) {
+    console.error(
+      "Prediction lifecycle hook error:",
+      err instanceof Error ? err.message : err,
+    );
+  }
+}
+
+export async function getMatchPredictionsState(
+  userId: string,
+  matchId: string,
+  inningsNumberParam?: number,
+) {
+  if (!mongoose.Types.ObjectId.isValid(matchId)) {
+    throw new ScoringRuleError("Invalid match ID.", 400);
+  }
+  const matchObjectId = new mongoose.Types.ObjectId(matchId);
+  const userObjectId = new mongoose.Types.ObjectId(userId);
+
+  const inningsList = await Innings.find({ matchId: matchObjectId })
+    .sort({ inningsNumber: 1 })
+    .select("inningsNumber status legalBalls maxOvers")
+    .lean();
+
+  const targetInnings =
+    (inningsNumberParam !== undefined
+      ? inningsList.find((i) => i.inningsNumber === inningsNumberParam)
+      : undefined) ??
+    inningsList.find((i) => i.status === "in_progress") ??
+    inningsList[inningsList.length - 1] ??
+    null;
+
+  let nextPredictableOver: number | null = null;
+  let currentOverStarted = false;
+
+  if (targetInnings && targetInnings.status === "in_progress") {
+    const currentOver = Math.floor(targetInnings.legalBalls / 6);
+    currentOverStarted = Boolean(
+      await Ball.exists({
+        matchId: matchObjectId,
+        inningsNumber: targetInnings.inningsNumber,
+        over: currentOver,
+      }),
+    );
+    const candidateOver = currentOverStarted ? currentOver + 1 : currentOver;
+    if (targetInnings.maxOvers === null || candidateOver < targetInnings.maxOvers) {
+      nextPredictableOver = candidateOver;
+    }
+  }
+
+  const userPredictions = await Prediction.find({
+    userId: userObjectId,
+    matchId: matchObjectId,
+  })
+    .sort({ inningsNumber: -1, over: -1 })
+    .limit(50)
+    .lean();
+
+  const totalUserPoints = userPredictions
+    .filter((p) => p.status === "scored")
+    .reduce((sum, p) => sum + p.points, 0);
+
+  return {
+    matchId,
+    inningsNumber: targetInnings?.inningsNumber ?? null,
+    inningsStatus: targetInnings?.status ?? null,
+    nextPredictableOver,
+    currentOverStarted,
+    buckets: PREDICTION_BUCKETS,
+    totalUserPoints,
+    predictions: userPredictions.map((p) => ({
+      id: p._id.toString(),
+      matchId: p.matchId.toString(),
+      inningsNumber: p.inningsNumber,
+      over: p.over,
+      bucket: p.bucket,
+      actualRuns: p.actualRuns,
+      actualBucket: p.actualBucket,
+      points: p.points,
+      status: p.status,
+      createdAt: p.createdAt.toISOString(),
+    })),
+  };
+}
+
+export async function getLeaderboard(matchId?: string, limit = 15) {
+  const matchFilter: Record<string, unknown> = { status: "scored" };
+  if (matchId) {
+    if (!mongoose.Types.ObjectId.isValid(matchId)) {
+      throw new ScoringRuleError("Invalid match ID.", 400);
+    }
+    matchFilter.matchId = new mongoose.Types.ObjectId(matchId);
+  }
+
+  const safeLimit = Math.min(50, Math.max(1, limit));
+
+  const rows = await Prediction.aggregate<{
+    _id: mongoose.Types.ObjectId;
+    totalPoints: number;
+    scoredCount: number;
+    exactHits: number;
+    adjacentHits: number;
+    userName: string;
+  }>([
+    { $match: matchFilter },
+    {
+      $group: {
+        _id: "$userId",
+        totalPoints: { $sum: "$points" },
+        scoredCount: { $sum: 1 },
+        exactHits: {
+          $sum: { $cond: [{ $eq: ["$points", 10] }, 1, 0] },
+        },
+        adjacentHits: {
+          $sum: { $cond: [{ $eq: ["$points", 3] }, 1, 0] },
+        },
+      },
+    },
+    { $sort: { totalPoints: -1, exactHits: -1, scoredCount: 1 } },
+    { $limit: safeLimit },
+    {
+      $lookup: {
+        from: "users",
+        localField: "_id",
+        foreignField: "_id",
+        as: "userDoc",
+      },
+    },
+    { $unwind: { path: "$userDoc", preserveNullAndEmptyArrays: true } },
+    {
+      $project: {
+        _id: 1,
+        totalPoints: 1,
+        scoredCount: 1,
+        exactHits: 1,
+        adjacentHits: 1,
+        userName: { $ifNull: ["$userDoc.name", "Fan"] },
+      },
+    },
+  ]);
+
+  return {
+    leaderboard: rows.map((row, idx) => ({
+      rank: idx + 1,
+      userId: row._id.toString(),
+      name: row.userName,
+      totalPoints: row.totalPoints,
+      scoredCount: row.scoredCount,
+      exactHits: row.exactHits,
+      adjacentHits: row.adjacentHits,
+    })),
+  };
+}

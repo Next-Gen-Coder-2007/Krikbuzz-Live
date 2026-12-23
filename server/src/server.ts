@@ -16,11 +16,16 @@ import userRoutes from "./routes/user.routes.js";
 import matchRoutes from "./routes/match.routes.js";
 import scoringRoutes from "./routes/scoring.routes.js";
 import commentaryRoutes from "./routes/commentary.routes.js";
-import moderationRoutes from "./routes/moderation.routes.js";
+import askMatchRoutes from "./routes/askMatch.routes.js";
+import predictionRoutes, { leaderboardRouter } from "./routes/prediction.routes.js";
+import moderationRoutes, { matchChatRouter } from "./routes/moderation.routes.js";
 import settingsRoutes from "./routes/settings.routes.js";
 import simulatorRoutes from "./routes/simulator.routes.js";
 import { attachMatchWebSocket } from "./websocket/matchSocket.js";
-import { stopDemoSimulator } from "./services/demoSimulator.service.js";
+import {
+  startDemoSimulatorOnBoot,
+  stopDemoSimulator,
+} from "./services/demoSimulator.service.js";
 import { loadEnv } from "./config/env.js";
 import {
   apiRateLimiter,
@@ -68,6 +73,10 @@ app.use("/api/users", userRoutes);
 app.use("/api/matches", matchRoutes);
 app.use("/api/matches", scoringRoutes);
 app.use("/api/matches", commentaryRoutes);
+app.use("/api/matches", askMatchRoutes);
+app.use("/api/matches", predictionRoutes);
+app.use("/api/matches", matchChatRouter);
+app.use("/api/predictions", leaderboardRouter);
 app.use("/api/moderation", moderationRoutes);
 app.use("/api/settings", settingsRoutes);
 app.use("/api/simulator", simulatorRoutes);
@@ -96,6 +105,7 @@ mongoose
     console.log("Connected to MongoDB");
     httpServer.listen(env.port, () => {
       console.log(`Server is running on port ${env.port} (${env.nodeEnv})`);
+      void startDemoSimulatorOnBoot();
     });
   })
   .catch((error) => {
