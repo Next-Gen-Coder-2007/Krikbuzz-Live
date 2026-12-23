@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { CheckCircle2, Radio, Save, Shield, Sparkles } from "lucide-react";
+import { Radio, Save, Shield, Sparkles } from "lucide-react";
 import { api, getApiErrorMessage } from "../../../api/client.ts";
 import { useMessage } from "../../../context/MessageContext.tsx";
 import Loader from "../../Loader.tsx";
@@ -21,16 +21,8 @@ interface PlatformSettings {
   updatedAt: string | null;
 }
 
-interface EnvSummary {
-  nodeEnv: string;
-  geminiKeyConfigured: boolean;
-  corsOriginsCount: number;
-  mongoConnected: boolean;
-}
-
 export default function SettingsPage() {
   const [settings, setSettings] = useState<PlatformSettings | null>(null);
-  const [env, setEnv] = useState<EnvSummary | null>(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const { showError, showSuccess } = useMessage();
@@ -38,11 +30,8 @@ export default function SettingsPage() {
   const fetchSettings = useCallback(async () => {
     setLoading(true);
     try {
-      const { data } = await api.get<{ settings: PlatformSettings; environment: EnvSummary }>(
-        "/settings",
-      );
+      const { data } = await api.get<{ settings: PlatformSettings }>("/settings");
       setSettings(data.settings);
-      setEnv(data.environment);
     } catch (err) {
       showError(getApiErrorMessage(err, "Failed to load platform settings."));
     } finally {
@@ -59,26 +48,22 @@ export default function SettingsPage() {
     if (!settings) return;
     setSaving(true);
     try {
-      const { data } = await api.patch<{ settings: PlatformSettings; environment: EnvSummary }>(
-        "/settings",
-        {
-          platformName: settings.platformName,
-          supportEmail: settings.supportEmail,
-          maintenanceMode: settings.maintenanceMode,
-          allowRegistrations: settings.allowRegistrations,
-          defaultDemoIntervalMs: Number(settings.defaultDemoIntervalMs),
-          autoAdvanceDemoInnings: settings.autoAdvanceDemoInnings,
-          geminiCommentaryEnabled: settings.geminiCommentaryEnabled,
-          geminiModel: settings.geminiModel,
-          geminiMaxRetries: Number(settings.geminiMaxRetries),
-          geminiTimeoutMs: Number(settings.geminiTimeoutMs),
-          chatEnabled: settings.chatEnabled,
-          autoFlagProfanity: settings.autoFlagProfanity,
-          maxMessageLength: Number(settings.maxMessageLength),
-        },
-      );
+      const { data } = await api.patch<{ settings: PlatformSettings }>("/settings", {
+        platformName: settings.platformName,
+        supportEmail: settings.supportEmail,
+        maintenanceMode: settings.maintenanceMode,
+        allowRegistrations: settings.allowRegistrations,
+        defaultDemoIntervalMs: Number(settings.defaultDemoIntervalMs),
+        autoAdvanceDemoInnings: settings.autoAdvanceDemoInnings,
+        geminiCommentaryEnabled: settings.geminiCommentaryEnabled,
+        geminiModel: settings.geminiModel,
+        geminiMaxRetries: Number(settings.geminiMaxRetries),
+        geminiTimeoutMs: Number(settings.geminiTimeoutMs),
+        chatEnabled: settings.chatEnabled,
+        autoFlagProfanity: settings.autoFlagProfanity,
+        maxMessageLength: Number(settings.maxMessageLength),
+      });
       setSettings(data.settings);
-      setEnv(data.environment);
       showSuccess("Platform settings saved successfully.");
     } catch (err) {
       showError(getApiErrorMessage(err, "Failed to save settings."));
@@ -120,37 +105,17 @@ export default function SettingsPage() {
         </button>
       </header>
 
-      {env && (
-        <section className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-          {[
-            { label: "Environment", value: env.nodeEnv, ok: true },
-            { label: "MongoDB", value: env.mongoConnected ? "Connected" : "Offline", ok: env.mongoConnected },
-            { label: "Gemini API Key", value: env.geminiKeyConfigured ? "Configured" : "Missing", ok: env.geminiKeyConfigured },
-            { label: "CORS Origins", value: `${env.corsOriginsCount} allowed`, ok: true },
-          ].map((item) => (
-            <div
-              key={item.label}
-              className="flex items-center justify-between rounded-xl border border-[#E2E8F0] bg-white px-4 py-3"
-            >
-              <div>
-                <p className="text-[10px] font-bold uppercase tracking-[0.1em] text-[#64748B]">
-                  {item.label}
-                </p>
-                <p className="mt-0.5 text-sm font-extrabold text-[#111827]">{item.value}</p>
-              </div>
-              <CheckCircle2
-                className={`h-4 w-4 ${item.ok ? "text-[#059669]" : "text-[#DC2626]"}`}
-                strokeWidth={2.25}
-              />
-            </div>
-          ))}
-        </section>
-      )}
-
       <section className="rounded-xl border border-[#E2E8F0] bg-white p-6 space-y-5">
-        <div className="flex items-center gap-2">
-          <Shield className="h-4 w-4 text-[#2563EB]" strokeWidth={2.25} />
-          <h3 className="text-sm font-extrabold text-[#111827]">General Platform</h3>
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Shield className="h-4 w-4 text-[#2563EB]" strokeWidth={2.25} />
+            <h3 className="text-sm font-extrabold text-[#111827]">General Platform</h3>
+          </div>
+          {settings.maintenanceMode && (
+            <span className="rounded-md bg-[#FEE2E2] px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-[#B91C1C]">
+              Maintenance Active
+            </span>
+          )}
         </div>
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
           <div>

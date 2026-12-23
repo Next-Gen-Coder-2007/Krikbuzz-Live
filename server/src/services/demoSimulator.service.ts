@@ -33,6 +33,7 @@ import {
   releaseDistributedLock,
   renewDistributedLock,
 } from "../config/redis.js";
+import { getRuntimeSettings } from "./settings.service.js";
 
 const SIMULATOR_LOCK_KEY = "krikbuzz:lock:demo-simulator";
 const SIMULATOR_LOCK_TTL_MS = 15_000;
@@ -475,6 +476,12 @@ async function runTick(adminUserId: string): Promise<void> {
     if (!activeInnings) {
       const hasSecond = inningsList.some((i) => i.inningsNumber === 2);
       if (!hasSecond) {
+        const runtimeSettings = await getRuntimeSettings();
+        if (!runtimeSettings.autoAdvanceDemoInnings) {
+          stopDemoSimulator();
+          state.lastError = null;
+          return;
+        }
         // 1-tick innings break so fans see Innings 1 final summary before chase starts
         if (state.pendingResetTicks < 1) {
           state.pendingResetTicks += 1;
@@ -602,7 +609,8 @@ export async function startDemoSimulator(
     return getDemoSimulatorStatus();
   }
 
-  const nextInterval = clampInterval(intervalMs);
+  const runtimeSettings = await getRuntimeSettings();
+  const nextInterval = clampInterval(intervalMs ?? runtimeSettings.defaultDemoIntervalMs);
   const userId = await resolveAdminUserId(adminUserId);
 
   const acquired = await acquireDistributedLock(SIMULATOR_LOCK_KEY, SIMULATOR_LOCK_TTL_MS);

@@ -1,5 +1,6 @@
 import { GoogleGenAI, Type } from "@google/genai";
 import type { CommentaryEventContext, GeminiGenerationResult } from "./commentary.types.js";
+import { getCachedRuntimeSettings } from "./settings.service.js";
 
 const SYSTEM_INSTRUCTION = [
   "You are a concise, professional, broadcast-grade cricket commentator for Krikbuzz Live.",
@@ -47,21 +48,26 @@ function getClient(apiKey: string): GoogleGenAI {
 }
 
 export function isGeminiConfigured(): boolean {
-  const enabledFlag = process.env.GEMINI_COMMENTARY_ENABLED?.trim().toLowerCase();
-  if (enabledFlag === "false" || enabledFlag === "0") return false;
+  const settings = getCachedRuntimeSettings();
+  if (!settings.geminiCommentaryEnabled) return false;
   return Boolean(process.env.GEMINI_API_KEY?.trim());
 }
 
 export function getGeminiConfig() {
+  const settings = getCachedRuntimeSettings();
   const apiKey = process.env.GEMINI_API_KEY?.trim() || "";
-  const model = process.env.GEMINI_MODEL?.trim() || "gemini-2.5-flash";
-  const maxRetriesRaw = Number.parseInt(process.env.GEMINI_COMMENTARY_MAX_RETRIES || "2", 10);
-  const timeoutRaw = Number.parseInt(process.env.GEMINI_COMMENTARY_TIMEOUT_MS || "15000", 10);
+  const model = settings.geminiModel?.trim() || process.env.GEMINI_MODEL?.trim() || "gemini-2.5-flash";
+  const maxRetries = Number.isFinite(settings.geminiMaxRetries)
+    ? Math.min(5, Math.max(0, settings.geminiMaxRetries))
+    : 2;
+  const timeoutMs = Number.isFinite(settings.geminiTimeoutMs)
+    ? Math.min(60000, Math.max(2000, settings.geminiTimeoutMs))
+    : 15000;
   return {
     apiKey,
     model,
-    maxRetries: Number.isFinite(maxRetriesRaw) ? Math.min(5, Math.max(0, maxRetriesRaw)) : 2,
-    timeoutMs: Number.isFinite(timeoutRaw) ? Math.min(60000, Math.max(2000, timeoutRaw)) : 15000,
+    maxRetries,
+    timeoutMs,
   };
 }
 

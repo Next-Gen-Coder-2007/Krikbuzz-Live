@@ -10,6 +10,7 @@ import { resolveMatchIdOrDemo } from "../services/demoSimulator.service.js";
 import { moderateChatMessageWithGemini } from "../services/gemini.service.js";
 import { broadcastChatMessage } from "../websocket/matchSocket.js";
 import { checkRedisChatRateLimit } from "../config/redis.js";
+import { getRuntimeSettings } from "../services/settings.service.js";
 
 // Per-user + per-match sliding-window rate limiter: max 5 messages per 10 seconds
 // (Use Redis INCR/EXPIRE or sorted set when scaling to multiple backend instances)
@@ -60,8 +61,8 @@ const updateStatusSchema = z.object({
 const createMessageSchema = z
   .object({
     matchId: z.string().trim().optional(),
-    message: z.string().trim().min(1).max(400).optional(),
-    text: z.string().trim().min(1).max(400).optional(),
+    message: z.string().trim().min(1).max(1000).optional(),
+    text: z.string().trim().min(1).max(1000).optional(),
   })
   .refine((d) => Boolean(d.message || d.text), {
     message: "Message text cannot be empty.",
@@ -77,8 +78,8 @@ const matchChatListQuerySchema = z.object({
 
 const matchChatPostSchema = z
   .object({
-    message: z.string().trim().min(1).max(400).optional(),
-    text: z.string().trim().min(1).max(400).optional(),
+    message: z.string().trim().min(1).max(1000).optional(),
+    text: z.string().trim().min(1).max(1000).optional(),
   })
   .refine((d) => Boolean(d.message || d.text), {
     message: "Message text cannot be empty.",
@@ -94,6 +95,21 @@ async function handleModeratedChatPost(
   messageText: string,
 ): Promise<void> {
   const matchKey = matchObjectId ? matchObjectId.toString() : "global";
+
+  // 0. Enforce live chat settings from Admin Settings
+  const settings = await getRuntimeSettings();
+  if (!settings.chatEnabled && user.role !== "admin") {
+    res.status(403).json({
+      error: "Live chat is currently disabled by an administrator.",
+    });
+    return;
+  }
+  if (messageText.length > settings.maxMessageLength) {
+    res.status(400).json({
+      error: `Message exceeds the maximum allowed length of ${settings.maxMessageLength} characters.`,
+    });
+    return;
+  }
 
   // 1. Per-user & per-match rate limit (5 messages per 10 seconds — Redis when available, in-memory fallback)
   const redisRate = await checkRedisChatRateLimit(
@@ -111,8 +127,10 @@ async function handleModeratedChatPost(
     return;
   }
 
-  // 2. Gemini content moderation (NEVER broadcast before passing moderation)
-  const moderation = await moderateChatMessageWithGemini(messageText);
+  // 2. Gemini content moderation when auto-flagging is enabled (NEVER broadcast before passing moderation)
+  const moderation = settings.autoFlagProfanity
+    ? await moderateChatMessageWithGemini(messageText)
+    : { allowed: true, reason: null, moderatedBy: "disabled" as const };
 
   const dbUser = await User.findById(user.id).select("name").lean();
   const userName = dbUser?.name || user.name || (user.role === "admin" ? "Admin" : "Fan");

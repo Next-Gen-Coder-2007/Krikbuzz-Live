@@ -7,6 +7,7 @@ import {
   setAuthCookie,
   signAccessToken,
 } from "../middleware/auth.middleware.js";
+import { getRuntimeSettings } from "../services/settings.service.js";
 
 const signupSchema = z.object({
   name: z.string().trim().min(2, "Name must be at least 2 characters.").max(80),
@@ -41,6 +42,14 @@ export const signup: RequestHandler = async (req, res) => {
   const { name, email, password } = parsed.data;
 
   try {
+    const settings = await getRuntimeSettings();
+    if (!settings.allowRegistrations) {
+      res.status(403).json({
+        error: "New user registrations are currently disabled.",
+      });
+      return;
+    }
+
     const existing = await User.exists({ email });
     if (existing) {
       res.status(409).json({ error: "Email is already registered." });

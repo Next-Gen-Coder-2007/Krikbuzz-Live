@@ -2,7 +2,11 @@ import type { RequestHandler } from "express";
 import mongoose from "mongoose";
 import { z } from "zod";
 import { AppSettings } from "../models/settings.model.js";
-import { isGeminiConfigured } from "../services/gemini.service.js";
+import {
+  formatRuntimeSettings,
+  getRuntimeSettings,
+  setCachedRuntimeSettings,
+} from "../services/settings.service.js";
 
 const updateSettingsSchema = z.object({
   platformName: z.string().trim().min(2).max(80).optional(),
@@ -20,42 +24,22 @@ const updateSettingsSchema = z.object({
   maxMessageLength: z.number().int().min(50).max(1000).optional(),
 });
 
-function formatSettings(doc: Record<string, unknown> & { updatedAt?: Date | string }) {
-  return {
-    platformName: doc.platformName,
-    supportEmail: doc.supportEmail,
-    maintenanceMode: Boolean(doc.maintenanceMode),
-    allowRegistrations: Boolean(doc.allowRegistrations),
-    defaultDemoIntervalMs: Number(doc.defaultDemoIntervalMs ?? 2000),
-    autoAdvanceDemoInnings: Boolean(doc.autoAdvanceDemoInnings),
-    geminiCommentaryEnabled: Boolean(doc.geminiCommentaryEnabled),
-    geminiModel: String(doc.geminiModel ?? "gemini-2.5-flash"),
-    geminiMaxRetries: Number(doc.geminiMaxRetries ?? 2),
-    geminiTimeoutMs: Number(doc.geminiTimeoutMs ?? 15000),
-    chatEnabled: Boolean(doc.chatEnabled),
-    autoFlagProfanity: Boolean(doc.autoFlagProfanity),
-    maxMessageLength: Number(doc.maxMessageLength ?? 400),
-    updatedAt:
-      doc.updatedAt instanceof Date
-        ? doc.updatedAt.toISOString()
-        : typeof doc.updatedAt === "string"
-          ? doc.updatedAt
-          : null,
-  };
-}
-
-function getEnvSummary() {
-  const corsRaw = process.env.CORS_ORIGIN?.trim() || "";
-  const corsOriginsCount = corsRaw
-    ? corsRaw.split(",").map((s) => s.trim()).filter(Boolean).length
-    : 1;
-  return {
-    nodeEnv: process.env.NODE_ENV || "development",
-    geminiKeyConfigured: isGeminiConfigured(),
-    corsOriginsCount,
-    mongoConnected: mongoose.connection.readyState === 1,
-  };
-}
+export const getPublicSettings: RequestHandler = async (_req, res) => {
+  try {
+    const settings = await getRuntimeSettings();
+    res.status(200).json({
+      platformName: settings.platformName,
+      supportEmail: settings.supportEmail,
+      maintenanceMode: settings.maintenanceMode,
+      allowRegistrations: settings.allowRegistrations,
+      chatEnabled: settings.chatEnabled,
+      maxMessageLength: settings.maxMessageLength,
+    });
+  } catch (err) {
+    console.error("Failed to fetch public settings:", err);
+    res.status(500).json({ error: "Failed to load platform settings." });
+  }
+};
 
 export const getSettings: RequestHandler = async (_req, res) => {
   try {
@@ -68,9 +52,13 @@ export const getSettings: RequestHandler = async (_req, res) => {
       doc = created.toObject();
     }
 
+    const formatted = formatRuntimeSettings(
+      doc as unknown as Record<string, unknown> & { updatedAt?: Date },
+    );
+    setCachedRuntimeSettings(formatted);
+
     res.status(200).json({
-      settings: formatSettings(doc as unknown as Record<string, unknown> & { updatedAt?: Date }),
-      environment: getEnvSummary(),
+      settings: formatted,
     });
   } catch (err) {
     console.error("Failed to fetch settings:", err);
@@ -99,9 +87,13 @@ export const updateSettings: RequestHandler = async (req, res) => {
       { upsert: true, returnDocument: "after", setDefaultsOnInsert: true },
     ).lean();
 
+    const formatted = formatRuntimeSettings(
+      updated as unknown as Record<string, unknown> & { updatedAt?: Date },
+    );
+    setCachedRuntimeSettings(formatted);
+
     res.status(200).json({
-      settings: formatSettings(updated as unknown as Record<string, unknown> & { updatedAt?: Date }),
-      environment: getEnvSummary(),
+      settings: formatted,
     });
   } catch (err) {
     console.error("Failed to update settings:", err);

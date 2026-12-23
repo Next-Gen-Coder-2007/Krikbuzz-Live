@@ -23,7 +23,10 @@ import settingsRoutes from "./routes/settings.routes.js";
 import simulatorRoutes, { matchSimulateRouter } from "./routes/simulator.routes.js";
 import { attachMatchWebSocket } from "./websocket/matchSocket.js";
 import { stopDemoSimulator } from "./services/demoSimulator.service.js";
+import { getRuntimeSettings } from "./services/settings.service.js";
 import { closeRedisConnections } from "./config/redis.js";
+import jwt from "jsonwebtoken";
+import { AUTH_COOKIE_NAME, type AuthPayload } from "./middleware/auth.middleware.js";
 import { loadEnv } from "./config/env.js";
 import {
   apiRateLimiter,
@@ -63,6 +66,43 @@ app.get("/", (_req, res) => {
 
 app.use("/api/health", healthRoutes);
 app.use("/api/auth", authRoutes);
+app.use("/api/settings", settingsRoutes);
+
+// Enforce Maintenance Mode for non-admin API traffic (admins & auth/health remain accessible)
+app.use("/api", async (req, res, next) => {
+  try {
+    const settings = await getRuntimeSettings();
+    if (!settings.maintenanceMode) {
+      next();
+      return;
+    }
+
+    const cookieToken = req.cookies?.[AUTH_COOKIE_NAME] as string | undefined;
+    const authHeader = req.headers.authorization;
+    const bearerToken =
+      authHeader && authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : undefined;
+    const token = cookieToken || bearerToken;
+
+    if (token && process.env.JWT_SECRET) {
+      try {
+        const decoded = jwt.verify(token, process.env.JWT_SECRET) as AuthPayload;
+        if (decoded.role === "admin") {
+          next();
+          return;
+        }
+      } catch {
+        // Invalid token falls through to 503 maintenance response
+      }
+    }
+
+    res.status(503).json({
+      error: `${settings.platformName} is currently under maintenance. Please try again shortly.`,
+    });
+  } catch {
+    next();
+  }
+});
+
 app.use("/api/admin", adminRoutes);
 app.use("/api/teams", teamRoutes);
 app.use("/api/players", playerRoutes);
@@ -77,7 +117,6 @@ app.use("/api/matches", matchChatRouter);
 app.use("/api/matches", matchSimulateRouter);
 app.use("/api/predictions", leaderboardRouter);
 app.use("/api/moderation", moderationRoutes);
-app.use("/api/settings", settingsRoutes);
 app.use("/api/simulator", simulatorRoutes);
 
 app.use(errorHandler);
@@ -102,8 +141,9 @@ mongoose
     serverSelectionTimeoutMS: 30000,
     socketTimeoutMS: 45000,
   })
-  .then(() => {
+  .then(async () => {
     console.log("Connected to MongoDB");
+    await getRuntimeSettings();
     httpServer.listen(env.port, () => {
       console.log(`Server is running on port ${env.port} (${env.nodeEnv})`);
     });
