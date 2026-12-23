@@ -5,12 +5,25 @@ export type WsStatus = "disconnected" | "connecting" | "connected" | "reconnecti
 
 const MAX_SEEN_SEQUENCES = 1000;
 
+export interface ChatMessageItem {
+  id: string;
+  matchId: string | null;
+  userId: string;
+  userName: string;
+  userRole: "fan" | "admin";
+  message: string;
+  status: "visible" | "flagged" | "hidden";
+  createdAt: string;
+}
+
 interface UseMatchWebSocketOptions {
   matchId: string | null;
   onBall: (ball: LiveBall, innings?: LiveInnings, isReplay?: boolean) => void;
   onInningsUpdate: (innings: LiveInnings) => void;
   onCommentary?: (item: CommentaryItem) => void;
   onMatchCompleted?: (result: MatchResult) => void;
+  onPredictionsUpdated?: () => void;
+  onChatMessage?: (message: ChatMessageItem) => void;
   onSnapshot?: (innings: LiveInnings[], lastSequence: number, cycleId?: string) => void;
   onReset?: (cycleId: string) => void;
   onResyncRequired?: (latestSequence: number) => void;
@@ -41,6 +54,8 @@ export function useMatchWebSocket({
   onInningsUpdate,
   onCommentary,
   onMatchCompleted,
+  onPredictionsUpdated,
+  onChatMessage,
   onSnapshot,
   onReset,
   onResyncRequired,
@@ -56,6 +71,8 @@ export function useMatchWebSocket({
     onInningsUpdate,
     onCommentary,
     onMatchCompleted,
+    onPredictionsUpdated,
+    onChatMessage,
     onSnapshot,
     onReset,
     onResyncRequired,
@@ -66,6 +83,8 @@ export function useMatchWebSocket({
     onInningsUpdate,
     onCommentary,
     onMatchCompleted,
+    onPredictionsUpdated,
+    onChatMessage,
     onSnapshot,
     onReset,
     onResyncRequired,
@@ -128,12 +147,14 @@ export function useMatchWebSocket({
             matchId?: string;
             cycleId?: string;
             sequence?: number;
+            replayed?: boolean;
             lastSequence?: number;
             latestSequence?: number;
             ball?: LiveBall;
             innings?: LiveInnings | LiveInnings[];
             commentary?: CommentaryItem;
             result?: MatchResult;
+            message?: ChatMessageItem;
           };
 
           if (data.matchId && data.matchId !== subscribedMatchId) return;
@@ -166,24 +187,27 @@ export function useMatchWebSocket({
                 data.cycleId,
               );
             }
-          } else if (data.type === "replay_ball" && data.ball) {
+          } else if ((data.type === "ball" || data.type === "replay_ball") && data.ball) {
             const seq = data.ball.sequence;
-            if (!seenSeqRef.current.has(seq)) {
-              addBoundedSeq(seenSeqRef.current, seq);
-              if (seq > lastSeqRef.current) lastSeqRef.current = seq;
-              callbacksRef.current.onBall(data.ball, undefined, true);
+            if (seenSeqRef.current.has(seq)) {
+              return;
             }
-          } else if (data.type === "ball" && data.ball) {
-            const seq = data.ball.sequence;
-            if (!seenSeqRef.current.has(seq)) {
-              addBoundedSeq(seenSeqRef.current, seq);
-              if (seq > lastSeqRef.current) lastSeqRef.current = seq;
-              callbacksRef.current.onBall(
-                data.ball,
-                data.innings && !Array.isArray(data.innings) ? data.innings : undefined,
-                false,
-              );
+            if (lastSeqRef.current > 0 && seq > lastSeqRef.current + 1) {
+              seenSeqRef.current = new Set();
+              lastSeqRef.current = 0;
+              callbacksRef.current.onResyncRequired?.(seq);
+              return;
             }
+            const isReplay = data.type === "replay_ball" || Boolean(data.replayed);
+            addBoundedSeq(seenSeqRef.current, seq);
+            if (seq > lastSeqRef.current) lastSeqRef.current = seq;
+            callbacksRef.current.onBall(
+              data.ball,
+              !isReplay && data.innings && !Array.isArray(data.innings)
+                ? data.innings
+                : undefined,
+              isReplay,
+            );
           } else if (
             data.type === "innings_update" &&
             data.innings &&
@@ -194,6 +218,10 @@ export function useMatchWebSocket({
             callbacksRef.current.onCommentary?.(data.commentary);
           } else if (data.type === "match_completed" && data.result) {
             callbacksRef.current.onMatchCompleted?.(data.result);
+          } else if (data.type === "predictions_updated") {
+            callbacksRef.current.onPredictionsUpdated?.();
+          } else if (data.type === "chat_message" && data.message) {
+            callbacksRef.current.onChatMessage?.(data.message);
           }
         } catch {
           // Ignore malformed payloads

@@ -4,15 +4,21 @@ import {
   Calendar,
   LogOut,
   MapPin,
+  MessageCircle,
   Radio,
   RefreshCw,
   ShieldCheck,
+  Sparkles,
+  Target,
   Wifi,
   WifiOff,
 } from "lucide-react";
 import { api, getApiErrorMessage } from "../api/client.ts";
 import Loader from "../components/Loader.tsx";
+import AskMatchPanel from "../components/admin/live/AskMatchPanel.tsx";
 import CommentaryPanel from "../components/admin/live/CommentaryPanel.tsx";
+import LiveChatPanel from "../components/admin/live/LiveChatPanel.tsx";
+import PredictionPanel from "../components/admin/live/PredictionPanel.tsx";
 import ScorecardPanel from "../components/admin/live/ScorecardPanel.tsx";
 import WinnerBanner from "../components/admin/live/WinnerBanner.tsx";
 import {
@@ -27,7 +33,10 @@ import {
   applyBallToScorecard,
   applyInningsUpdateToScorecard,
 } from "../components/admin/live/scorecardUpdater.ts";
-import { useMatchWebSocket } from "../components/admin/live/useMatchWebSocket.ts";
+import {
+  useMatchWebSocket,
+  type ChatMessageItem,
+} from "../components/admin/live/useMatchWebSocket.ts";
 import MatchStatusBadge, {
   MatchFormatBadge,
 } from "../components/admin/matches/MatchStatusBadge.tsx";
@@ -85,6 +94,10 @@ export default function Dashboard() {
   const [commentaryTotalPages, setCommentaryTotalPages] = useState(1);
   const [loadingCommentary, setLoadingCommentary] = useState(false);
   const [loadingMoreCommentary, setLoadingMoreCommentary] = useState(false);
+  const [predictionsRefreshTick, setPredictionsRefreshTick] = useState(0);
+  const [chatMessages, setChatMessages] = useState<ChatMessageItem[]>([]);
+  const [loadingChat, setLoadingChat] = useState(false);
+  const [centreTab, setCentreTab] = useState<"commentary" | "predictions" | "chat" | "ask">("commentary");
 
   const warnedRef = useRef(false);
   const activeMatchIdRef = useRef<string | null>(null);
@@ -355,12 +368,46 @@ export default function Dashboard() {
 
   const shouldConnectWs = selectedMatch?.status === "live" ? selectedMatchId : null;
 
+  const handleChatAccepted = useCallback((msg: ChatMessageItem) => {
+    setChatMessages((prev) => {
+      if (prev.some((m) => m.id === msg.id)) return prev;
+      return [...prev, msg].slice(-100);
+    });
+  }, []);
+
+  useEffect(() => {
+    if (!selectedMatchId) {
+      setChatMessages([]);
+      return;
+    }
+    let active = true;
+    setLoadingChat(true);
+    api
+      .get<{ messages: ChatMessageItem[] }>(`/matches/${selectedMatchId}/chat?limit=50`)
+      .then(({ data }) => {
+        if (active && activeMatchIdRef.current === selectedMatchId) {
+          setChatMessages(data.messages);
+        }
+      })
+      .catch(() => {
+        if (active) setChatMessages([]);
+      })
+      .finally(() => {
+        if (active) setLoadingChat(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [selectedMatchId]);
+
   const { status: wsStatus, markSequencesSeen } = useMatchWebSocket({
     matchId: shouldConnectWs,
     onBall: handleWsBall,
     onInningsUpdate: handleWsInningsUpdate,
     onCommentary: handleWsCommentary,
     onMatchCompleted: handleWsMatchCompleted,
+    onPredictionsUpdated: () => setPredictionsRefreshTick((n) => n + 1),
+    onChatMessage: handleChatAccepted,
     onSnapshot: (innings) => {
       if (innings.length > 0) setInningsList(innings);
     },
@@ -720,6 +767,30 @@ export default function Dashboard() {
                     )}
                   </div>
 
+                  {currentInnings && currentInnings.maxOvers && (
+                    <div className="border-t border-white/10 bg-[#0F172A] px-5 py-2.5 sm:px-6">
+                      <div className="flex items-center justify-between text-[10px] font-bold uppercase tracking-[0.12em] text-[#94A3B8] tabular-nums">
+                        <span>Innings Progress</span>
+                        <span>
+                          {currentInnings.overs} / {currentInnings.maxOvers} overs
+                        </span>
+                      </div>
+                      <div className="mt-1.5 h-2 w-full overflow-hidden rounded-full bg-white/10">
+                        <div
+                          className="h-full rounded-full bg-[#10B981] transition-all duration-300"
+                          style={{
+                            width: `${Math.min(
+                              100,
+                              Math.round(
+                                (currentInnings.legalBalls / (currentInnings.maxOvers * 6)) * 100,
+                              ),
+                            )}%`,
+                          }}
+                        />
+                      </div>
+                    </div>
+                  )}
+
                   {currentInnings && (
                     <div className="grid grid-cols-1 divide-y divide-white/10 border-t border-white/10 bg-[#181F2E] sm:grid-cols-3 sm:divide-x sm:divide-y-0">
                       <div className="px-5 py-3">
@@ -798,10 +869,97 @@ export default function Dashboard() {
                   </div>
                 )}
 
+                <nav
+                  aria-label="Match centre sections"
+                  className="grid grid-cols-2 gap-2.5 sm:grid-cols-4"
+                >
+                  {(
+                    [
+                      {
+                        id: "commentary" as const,
+                        label: "Live Commentary",
+                        desc: "Scores, balls & AI updates",
+                        icon: Radio,
+                      },
+                      {
+                        id: "predictions" as const,
+                        label: "Predictions",
+                        desc: "Predict runs & leaderboard",
+                        icon: Target,
+                      },
+                      {
+                        id: "chat" as const,
+                        label: "Fan Chat",
+                        desc: "Moderated live discussion",
+                        icon: MessageCircle,
+                      },
+                      {
+                        id: "ask" as const,
+                        label: "Ask the Match",
+                        desc: "Grounded AI Q&A",
+                        icon: Sparkles,
+                      },
+                    ]
+                  ).map((item) => {
+                    const Icon = item.icon;
+                    const active = centreTab === item.id;
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        onClick={() => setCentreTab(item.id)}
+                        className={`flex items-start gap-3 rounded-xl border p-3.5 text-left transition-colors cursor-pointer ${
+                          active
+                            ? "border-[#2563EB] bg-[#111827] text-white"
+                            : "border-[#E2E8F0] bg-white text-[#111827] hover:border-[#94A3B8]"
+                        }`}
+                      >
+                        <span
+                          className={`inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border ${
+                            active
+                              ? "border-[#3B82F6]/40 bg-[#3B82F6]/20 text-[#93C5FD]"
+                              : "border-[#E2E8F0] bg-[#F8FAFC] text-[#475569]"
+                          }`}
+                        >
+                          <Icon className="h-4 w-4" strokeWidth={2.25} />
+                        </span>
+                        <div className="min-w-0">
+                          <p className="truncate text-xs font-extrabold">{item.label}</p>
+                          <p
+                            className={`truncate text-[11px] font-medium ${
+                              active ? "text-[#94A3B8]" : "text-[#64748B]"
+                            }`}
+                          >
+                            {item.desc}
+                          </p>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </nav>
+
                 {loadingMatchState ? (
                   <div className="flex justify-center rounded-xl border border-[#E2E8F0] bg-white py-16">
                     <Loader size="md" text="Loading live scorecard..." />
                   </div>
+                ) : centreTab === "predictions" ? (
+                  <PredictionPanel
+                    matchId={selectedMatch.id}
+                    matchTitle={selectedMatch.title}
+                    inningsNumber={currentInnings?.inningsNumber ?? null}
+                    refreshSignal={predictionsRefreshTick}
+                    currentUserId={user.id}
+                  />
+                ) : centreTab === "chat" ? (
+                  <LiveChatPanel
+                    matchId={selectedMatch.id}
+                    messages={chatMessages}
+                    loading={loadingChat}
+                    currentUserId={user.id}
+                    onMessageAccepted={handleChatAccepted}
+                  />
+                ) : centreTab === "ask" ? (
+                  <AskMatchPanel matchId={selectedMatch.id} />
                 ) : (
                   <div className="space-y-6">
                     <ScorecardPanel
