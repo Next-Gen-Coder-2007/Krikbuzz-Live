@@ -10,6 +10,8 @@ import {
   Player,
   type IPlayer,
 } from "../models/player.model.js";
+import { Ball } from "../models/ball.model.js";
+import { Match } from "../models/match.model.js";
 import { Team } from "../models/team.model.js";
 
 const OPTIONAL_TEXT_FIELDS = ["state", "city", "profileImage", "biography"] as const;
@@ -530,5 +532,250 @@ export const deletePlayer: RequestHandler = async (req, res) => {
   } catch (err) {
     console.error("Delete player error:", err);
     res.status(500).json({ error: "Failed to delete player." });
+  }
+};
+
+export const getPlayerStats: RequestHandler = async (req, res) => {
+  const id = getParamId(req.params.id);
+  if (!id || !mongoose.Types.ObjectId.isValid(id)) {
+    res.status(400).json({ error: "Invalid player ID." });
+    return;
+  }
+
+  try {
+    const playerObjectId = new mongoose.Types.ObjectId(id);
+    const player = await Player.findById(playerObjectId).select("_id displayName").lean();
+    if (!player) {
+      res.status(404).json({ error: "Player not found." });
+      return;
+    }
+
+    const balls = await Ball.find({
+      $or: [
+        { striker: playerObjectId },
+        { nonStriker: playerObjectId },
+        { bowler: playerObjectId },
+        { "wicket.playerOut": playerObjectId },
+      ],
+    })
+      .select(
+        "matchId inningsNumber striker nonStriker bowler runsOffBat extras isLegalDelivery bowlerRunsConceded boundaryType wicket isBowlerWicket",
+      )
+      .lean();
+
+    interface MatchContribution {
+      matchId: string;
+      runs: number;
+      balls: number;
+      fours: number;
+      sixes: number;
+      isOut: boolean;
+      batted: boolean;
+      bowledLegalBalls: number;
+      runsConceded: number;
+      wickets: number;
+      wides: number;
+      noBalls: number;
+    }
+
+    const byMatch = new Map<string, MatchContribution>();
+    const getEntry = (matchId: string): MatchContribution => {
+      let entry = byMatch.get(matchId);
+      if (!entry) {
+        entry = {
+          matchId,
+          runs: 0,
+          balls: 0,
+          fours: 0,
+          sixes: 0,
+          isOut: false,
+          batted: false,
+          bowledLegalBalls: 0,
+          runsConceded: 0,
+          wickets: 0,
+          wides: 0,
+          noBalls: 0,
+        };
+        byMatch.set(matchId, entry);
+      }
+      return entry;
+    };
+
+    const playerIdStr = playerObjectId.toString();
+    let totalRuns = 0;
+    let totalBalls = 0;
+    let totalFours = 0;
+    let totalSixes = 0;
+    let timesOut = 0;
+    let totalWickets = 0;
+    let totalLegalBowled = 0;
+    let totalRunsConceded = 0;
+    let totalWides = 0;
+    let totalNoBalls = 0;
+
+    for (const ball of balls) {
+      const mId = ball.matchId.toString();
+      const entry = getEntry(mId);
+
+      if (ball.striker.toString() === playerIdStr) {
+        entry.batted = true;
+        if (ball.extras?.type !== "wide" && ball.extras?.type !== "penalty") {
+          entry.balls += 1;
+          totalBalls += 1;
+        }
+        entry.runs += ball.runsOffBat;
+        totalRuns += ball.runsOffBat;
+        if (ball.boundaryType === "four") {
+          entry.fours += 1;
+          totalFours += 1;
+        }
+        if (ball.boundaryType === "six") {
+          entry.sixes += 1;
+          totalSixes += 1;
+        }
+      }
+
+      if (ball.nonStriker.toString() === playerIdStr) {
+        entry.batted = true;
+      }
+
+      if (ball.wicket?.isWicket && ball.wicket.playerOut?.toString() === playerIdStr) {
+        entry.isOut = true;
+        timesOut += 1;
+      }
+
+      if (ball.bowler.toString() === playerIdStr) {
+        if (ball.isLegalDelivery) {
+          entry.bowledLegalBalls += 1;
+          totalLegalBowled += 1;
+        }
+        entry.runsConceded += ball.bowlerRunsConceded;
+        totalRunsConceded += ball.bowlerRunsConceded;
+        entry.wides += ball.extras?.wide ?? 0;
+        totalWides += ball.extras?.wide ?? 0;
+        entry.noBalls += ball.extras?.noBall ?? 0;
+        totalNoBalls += ball.extras?.noBall ?? 0;
+        if (ball.isBowlerWicket) {
+          entry.wickets += 1;
+          totalWickets += 1;
+        }
+      }
+    }
+
+    let highestScore = 0;
+    let fifties = 0;
+    let hundreds = 0;
+    let ducks = 0;
+    let bestWickets = 0;
+    let bestRuns = Infinity;
+
+    for (const entry of byMatch.values()) {
+      if (entry.batted) {
+        if (entry.runs > highestScore) highestScore = entry.runs;
+        if (entry.runs >= 100) hundreds += 1;
+        else if (entry.runs >= 50) fifties += 1;
+        if (entry.isOut && entry.runs === 0) ducks += 1;
+      }
+      if (
+        entry.bowledLegalBalls > 0 &&
+        (entry.wickets > bestWickets ||
+          (entry.wickets === bestWickets && entry.runsConceded < bestRuns))
+      ) {
+        bestWickets = entry.wickets;
+        bestRuns = entry.runsConceded;
+      }
+    }
+
+    const matchIds = Array.from(byMatch.keys()).map((mId) => new mongoose.Types.ObjectId(mId));
+    const matches =
+      matchIds.length > 0
+        ? await Match.find({ _id: { $in: matchIds } })
+            .select("title format status venue startTime result")
+            .sort({ startTime: -1 })
+            .lean()
+        : [];
+
+    const matchMap = new Map(matches.map((m) => [m._id.toString(), m]));
+    const formatOv = (lb: number) => `${Math.floor(lb / 6)}.${lb % 6}`;
+
+    const matchBreakdown = matches.map((m) => {
+      const mId = m._id.toString();
+      const entry = byMatch.get(mId)!;
+      return {
+        matchId: mId,
+        title: m.title,
+        format: m.format,
+        status: m.status,
+        venue: m.venue,
+        startTime: m.startTime.toISOString(),
+        resultSummary: m.result?.summary ?? null,
+        batting: {
+          batted: entry.batted,
+          runs: entry.runs,
+          balls: entry.balls,
+          fours: entry.fours,
+          sixes: entry.sixes,
+          isOut: entry.isOut,
+          strikeRate: entry.balls > 0 ? Number(((entry.runs * 100) / entry.balls).toFixed(2)) : 0,
+        },
+        bowling: {
+          overs: formatOv(entry.bowledLegalBalls),
+          legalBalls: entry.bowledLegalBalls,
+          runsConceded: entry.runsConceded,
+          wickets: entry.wickets,
+          economy:
+            entry.bowledLegalBalls > 0
+              ? Number(((entry.runsConceded * 6) / entry.bowledLegalBalls).toFixed(2))
+              : 0,
+        },
+      };
+    });
+
+    // Ensure matches even if a match doc was missing won't break count
+    const matchesPlayed = matchMap.size;
+
+    res.status(200).json({
+      playerId: id,
+      summary: {
+        matchesPlayed,
+        batting: {
+          runs: totalRuns,
+          balls: totalBalls,
+          fours: totalFours,
+          sixes: totalSixes,
+          highestScore,
+          timesOut,
+          average:
+            timesOut > 0
+              ? Number((totalRuns / timesOut).toFixed(2))
+              : totalRuns,
+          strikeRate:
+            totalBalls > 0 ? Number(((totalRuns * 100) / totalBalls).toFixed(2)) : 0,
+          fifties,
+          hundreds,
+          ducks,
+        },
+        bowling: {
+          wickets: totalWickets,
+          legalBalls: totalLegalBowled,
+          overs: formatOv(totalLegalBowled),
+          runsConceded: totalRunsConceded,
+          economy:
+            totalLegalBowled > 0
+              ? Number(((totalRunsConceded * 6) / totalLegalBowled).toFixed(2))
+              : 0,
+          wides: totalWides,
+          noBalls: totalNoBalls,
+          bestBowling:
+            totalLegalBowled > 0 && Number.isFinite(bestRuns)
+              ? `${bestWickets}/${bestRuns}`
+              : "—",
+        },
+      },
+      matches: matchBreakdown,
+    });
+  } catch (err) {
+    console.error("Get player stats error:", err);
+    res.status(500).json({ error: "Failed to load player statistics." });
   }
 };

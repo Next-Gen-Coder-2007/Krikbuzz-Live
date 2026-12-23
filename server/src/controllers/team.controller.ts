@@ -1,6 +1,10 @@
 import type { RequestHandler } from "express";
 import mongoose from "mongoose";
 import { z } from "zod";
+import { Ball } from "../models/ball.model.js";
+import { Innings } from "../models/innings.model.js";
+import { Match } from "../models/match.model.js";
+import { Player } from "../models/player.model.js";
 import {
   TEAM_GENDERS,
   TEAM_STATUSES,
@@ -437,5 +441,220 @@ export const deleteTeam: RequestHandler = async (req, res) => {
   } catch (err) {
     console.error("Delete team error:", err);
     res.status(500).json({ error: "Failed to delete team." });
+  }
+};
+
+export const getTeamStats: RequestHandler = async (req, res) => {
+  const id = getParamId(req.params.id);
+  if (!id || !mongoose.Types.ObjectId.isValid(id)) {
+    res.status(400).json({ error: "Invalid team ID." });
+    return;
+  }
+
+  try {
+    const teamObjectId = new mongoose.Types.ObjectId(id);
+    const team = await Team.findById(teamObjectId).select("_id name shortName").lean();
+    if (!team) {
+      res.status(404).json({ error: "Team not found." });
+      return;
+    }
+
+    const [squad, matches, battingInnings, bowlingInnings] = await Promise.all([
+      Player.find({ team: teamObjectId })
+        .select("fullName displayName role status profileImage battingStyle bowlingStyle")
+        .sort({ role: 1, displayName: 1 })
+        .lean(),
+      Match.find({ teams: teamObjectId })
+        .select("title format status venue startTime teams result")
+        .populate("teams", "name shortName primaryColor logo")
+        .sort({ startTime: -1 })
+        .lean(),
+      Innings.find({ battingTeam: teamObjectId })
+        .select("matchId inningsNumber totalRuns wickets legalBalls")
+        .lean(),
+      Innings.find({ bowlingTeam: teamObjectId })
+        .select("matchId inningsNumber totalRuns wickets legalBalls")
+        .lean(),
+    ]);
+
+    const battingInningsIds = battingInnings.map((i) => i._id);
+    const [foursCount, sixesCount] =
+      battingInningsIds.length > 0
+        ? await Promise.all([
+            Ball.countDocuments({ inningsId: { $in: battingInningsIds }, boundaryType: "four" }),
+            Ball.countDocuments({ inningsId: { $in: battingInningsIds }, boundaryType: "six" }),
+          ])
+        : [0, 0];
+
+    const teamIdStr = teamObjectId.toString();
+    let won = 0;
+    let lost = 0;
+    let tied = 0;
+    let live = 0;
+    let upcoming = 0;
+
+    const formatBreakdown: Record<
+      "T20" | "ODI" | "TEST",
+      { played: number; won: number; lost: number; tied: number }
+    > = {
+      T20: { played: 0, won: 0, lost: 0, tied: 0 },
+      ODI: { played: 0, won: 0, lost: 0, tied: 0 },
+      TEST: { played: 0, won: 0, lost: 0, tied: 0 },
+    };
+
+    const matchHistory = matches.map((m) => {
+      const mId = m._id.toString();
+      const fmt = m.format as "T20" | "ODI" | "TEST";
+      let outcome: "WON" | "LOST" | "TIED" | "LIVE" | "UPCOMING" | "COMPLETED" = "UPCOMING";
+
+      if (m.status === "live") {
+        live += 1;
+        outcome = "LIVE";
+      } else if (m.status === "upcoming") {
+        upcoming += 1;
+        outcome = "UPCOMING";
+      } else {
+        // Compute fallback winner from innings if legacy match lacks result
+        let winnerTeamId = m.result?.winnerTeamId?.toString() ?? null;
+        let isTie = Boolean(m.result?.isTie);
+        let summary = m.result?.summary ?? null;
+
+        if (!m.result) {
+          const teamBat = battingInnings.find((i) => i.matchId.toString() === mId);
+          const teamBowl = bowlingInnings.find((i) => i.matchId.toString() === mId);
+          if (teamBat && teamBowl) {
+            if (teamBat.totalRuns > teamBowl.totalRuns) {
+              winnerTeamId = teamIdStr;
+              summary = `${team.name} won by ${teamBat.totalRuns - teamBowl.totalRuns} runs`;
+            } else if (teamBowl.totalRuns > teamBat.totalRuns) {
+              winnerTeamId = "opponent";
+              summary = `Lost by ${teamBowl.totalRuns - teamBat.totalRuns} runs`;
+            } else {
+              isTie = true;
+              summary = "Match tied";
+            }
+          }
+        }
+
+        if (isTie) {
+          tied += 1;
+          outcome = "TIED";
+          formatBreakdown[fmt].played += 1;
+          formatBreakdown[fmt].tied += 1;
+        } else if (winnerTeamId === teamIdStr) {
+          won += 1;
+          outcome = "WON";
+          formatBreakdown[fmt].played += 1;
+          formatBreakdown[fmt].won += 1;
+        } else if (winnerTeamId) {
+          lost += 1;
+          outcome = "LOST";
+          formatBreakdown[fmt].played += 1;
+          formatBreakdown[fmt].lost += 1;
+        } else {
+          outcome = "COMPLETED";
+          formatBreakdown[fmt].played += 1;
+        }
+
+        return {
+          matchId: mId,
+          title: m.title,
+          format: fmt,
+          status: m.status,
+          venue: m.venue,
+          startTime: m.startTime.toISOString(),
+          outcome,
+          resultSummary: summary,
+          teams: m.teams,
+        };
+      }
+
+      return {
+        matchId: mId,
+        title: m.title,
+        format: fmt,
+        status: m.status,
+        venue: m.venue,
+        startTime: m.startTime.toISOString(),
+        outcome,
+        resultSummary: m.result?.summary ?? null,
+        teams: m.teams,
+      };
+    });
+
+    const completedPlayed = won + lost + tied;
+    const totalRunsScored = battingInnings.reduce((sum, i) => sum + i.totalRuns, 0);
+    const totalWicketsLost = battingInnings.reduce((sum, i) => sum + i.wickets, 0);
+    const totalLegalBallsBatted = battingInnings.reduce((sum, i) => sum + i.legalBalls, 0);
+    const highestTotal =
+      battingInnings.length > 0 ? Math.max(...battingInnings.map((i) => i.totalRuns)) : 0;
+    const lowestTotal =
+      battingInnings.length > 0 ? Math.min(...battingInnings.map((i) => i.totalRuns)) : 0;
+
+    const totalRunsConceded = bowlingInnings.reduce((sum, i) => sum + i.totalRuns, 0);
+    const totalWicketsTaken = bowlingInnings.reduce((sum, i) => sum + i.wickets, 0);
+    const totalLegalBallsBowled = bowlingInnings.reduce((sum, i) => sum + i.legalBalls, 0);
+
+    const roleCounts = { batter: 0, bowler: 0, all_rounder: 0, wicket_keeper: 0 };
+    for (const p of squad) {
+      if (p.role in roleCounts) {
+        roleCounts[p.role as keyof typeof roleCounts] += 1;
+      }
+    }
+
+    res.status(200).json({
+      teamId: id,
+      summary: {
+        matches: {
+          total: matches.length,
+          completed: completedPlayed,
+          won,
+          lost,
+          tied,
+          live,
+          upcoming,
+          winRate: completedPlayed > 0 ? Number(((won / completedPlayed) * 100).toFixed(1)) : 0,
+        },
+        batting: {
+          innings: battingInnings.length,
+          totalRuns: totalRunsScored,
+          wicketsLost: totalWicketsLost,
+          highestTotal,
+          lowestTotal,
+          fours: foursCount,
+          sixes: sixesCount,
+          runRate:
+            totalLegalBallsBatted > 0
+              ? Number(((totalRunsScored * 6) / totalLegalBallsBatted).toFixed(2))
+              : 0,
+        },
+        bowling: {
+          innings: bowlingInnings.length,
+          wicketsTaken: totalWicketsTaken,
+          runsConceded: totalRunsConceded,
+          economy:
+            totalLegalBallsBowled > 0
+              ? Number(((totalRunsConceded * 6) / totalLegalBallsBowled).toFixed(2))
+              : 0,
+        },
+        squadCount: squad.length,
+        roles: roleCounts,
+      },
+      formatBreakdown,
+      squad: squad.map((p) => ({
+        id: p._id.toString(),
+        fullName: p.fullName,
+        displayName: p.displayName,
+        role: p.role,
+        status: p.status,
+        profileImage: p.profileImage ?? "",
+        battingStyle: p.battingStyle,
+        bowlingStyle: p.bowlingStyle,
+      })),
+      matches: matchHistory,
+    });
+  } catch (err) {
+    console.error("Get team stats error:", err);
+    res.status(500).json({ error: "Failed to load team statistics." });
   }
 };

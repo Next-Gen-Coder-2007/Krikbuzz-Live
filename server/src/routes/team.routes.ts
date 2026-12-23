@@ -4,6 +4,7 @@ import {
   createTeam,
   deleteTeam,
   getTeamById,
+  getTeamStats,
   listTeams,
   updateTeam,
 } from "../controllers/team.controller.js";
@@ -13,6 +14,7 @@ const router = Router();
 router.use(requireAuth, requireAdmin);
 
 router.get("/", listTeams);
+router.get("/:id/stats", getTeamStats);
 router.get("/:id", getTeamById);
 router.post("/", createTeam);
 router.patch("/:id", updateTeam);
