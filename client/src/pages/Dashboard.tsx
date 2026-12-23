@@ -1,29 +1,25 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Link, useNavigate } from "react-router-dom";
-import {
-  Calendar,
-  LogOut,
-  MapPin,
-  MessageCircle,
-  Radio,
-  RefreshCw,
-  ShieldCheck,
-  Sparkles,
-  Target,
-  Wifi,
-  WifiOff,
-} from "lucide-react";
+import { useLocation, useNavigate } from "react-router-dom";
+import { ArrowLeft, Radio } from "lucide-react";
 import { api, getApiErrorMessage } from "../api/client.ts";
 import Loader from "../components/Loader.tsx";
 import AskMatchPanel from "../components/admin/live/AskMatchPanel.tsx";
-import CommentaryPanel from "../components/admin/live/CommentaryPanel.tsx";
-import InningsSummaryCard from "../components/admin/live/InningsSummaryCard.tsx";
 import LiveChatPanel from "../components/admin/live/LiveChatPanel.tsx";
 import PredictionPanel from "../components/admin/live/PredictionPanel.tsx";
-import ScorecardPanel from "../components/admin/live/ScorecardPanel.tsx";
-import WinnerBanner from "../components/admin/live/WinnerBanner.tsx";
 import {
-  resolveId,
+  FanProfileView,
+  computeWinProbability,
+  type FanLeaderboardEntry,
+} from "../components/fan/FanDashboardWidgets.tsx";
+import FanHeader from "../components/fan/FanHeader.tsx";
+import FanLiveMatchPage from "../components/fan/FanLiveMatchPage.tsx";
+import FanMatchHero from "../components/fan/FanMatchHero.tsx";
+import FanMatchesGrid from "../components/fan/FanMatchesGrid.tsx";
+import { type MatchStatusFilter } from "../components/fan/FanMatchSwitcher.tsx";
+import FanRightRail from "../components/fan/FanRightRail.tsx";
+import FanSidebar, { type FanNavTab } from "../components/fan/FanSidebar.tsx";
+import {
+
   type CommentaryItem,
   type LiveBall,
   type LiveInnings,
@@ -38,11 +34,7 @@ import {
   useMatchWebSocket,
   type ChatMessageItem,
 } from "../components/admin/live/useMatchWebSocket.ts";
-import MatchStatusBadge, {
-  MatchFormatBadge,
-} from "../components/admin/matches/MatchStatusBadge.tsx";
 import type { Match } from "../components/admin/matches/types.ts";
-import TeamLogo from "../components/admin/teams/TeamLogo.tsx";
 import { useMessage } from "../context/MessageContext.tsx";
 
 interface AuthUser {
@@ -52,26 +44,6 @@ interface AuthUser {
   role: "fan" | "admin";
 }
 
-type StatusTab = "all" | "live" | "upcoming" | "completed";
-
-const STATUS_TABS: { value: StatusTab; label: string }[] = [
-  { value: "all", label: "All" },
-  { value: "live", label: "Live" },
-  { value: "upcoming", label: "Upcoming" },
-  { value: "completed", label: "Completed" },
-];
-
-function formatStartTime(iso: string): string {
-  const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) return iso;
-  return date.toLocaleString(undefined, {
-    month: "short",
-    day: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-  });
-}
-
 export default function Dashboard() {
   const [user, setUser] = useState<AuthUser | null>(null);
   const [authLoading, setAuthLoading] = useState(true);
@@ -79,7 +51,7 @@ export default function Dashboard() {
 
   const [matches, setMatches] = useState<Match[]>([]);
   const [matchesLoading, setMatchesLoading] = useState(false);
-  const [statusTab, setStatusTab] = useState<StatusTab>("all");
+  const [statusTab, setStatusTab] = useState<MatchStatusFilter>("all");
   const [selectedMatchId, setSelectedMatchId] = useState<string | null>(null);
 
   const [inningsList, setInningsList] = useState<LiveInnings[]>([]);
@@ -100,13 +72,75 @@ export default function Dashboard() {
   const [predictionsRefreshTick, setPredictionsRefreshTick] = useState(0);
   const [chatMessages, setChatMessages] = useState<ChatMessageItem[]>([]);
   const [loadingChat, setLoadingChat] = useState(false);
-  const [centreTab, setCentreTab] = useState<"commentary" | "predictions" | "chat" | "ask">("commentary");
+
+  const [searchQuery, setSearchQuery] = useState("");
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [leaderboard, setLeaderboard] = useState<FanLeaderboardEntry[]>([]);
+  const [scorecardModalOpen, setScorecardModalOpen] = useState(false);
+  const [summaryModalOpen, setSummaryModalOpen] = useState(false);
 
   const warnedRef = useRef(false);
   const activeMatchIdRef = useRef<string | null>(null);
   const playerLookupRef = useRef<(id: string) => string>(() => "Unknown");
+  const location = useLocation();
   const navigate = useNavigate();
   const { showError, showSuccess, showWarning } = useMessage();
+
+  // Derive active match ID and section tab directly from the real URL
+  const { routeMatchId, centreTab } = useMemo((): {
+    routeMatchId: string | null;
+    centreTab: FanNavTab;
+  } => {
+    const clean = location.pathname.replace(/\/+$/, "");
+    const matchRoute = clean.match(
+      /^\/dashboard\/match\/([^/]+)(?:\/(predictions|leaderboard|chat|ask))?$/,
+    );
+    if (matchRoute) {
+      const id = decodeURIComponent(matchRoute[1]!);
+      const rawSub = matchRoute[2];
+      const sub: FanNavTab =
+        rawSub === "leaderboard" || rawSub === "predictions"
+          ? "predictions"
+          : (rawSub as FanNavTab | undefined) ?? "commentary";
+      return { routeMatchId: id, centreTab: sub };
+    }
+    if (clean === "/dashboard/profile") return { routeMatchId: null, centreTab: "profile" };
+    if (clean === "/dashboard/predictions" || clean === "/dashboard/leaderboard") {
+      return { routeMatchId: null, centreTab: "predictions" };
+    }
+    if (clean === "/dashboard/chat") return { routeMatchId: null, centreTab: "chat" };
+    if (clean === "/dashboard/ask") return { routeMatchId: null, centreTab: "ask" };
+    return { routeMatchId: null, centreTab: "commentary" };
+  }, [location.pathname]);
+
+  const setCentreTab = useCallback(
+    (tab: FanNavTab) => {
+      if (tab === "profile") {
+        navigate("/dashboard/profile");
+        return;
+      }
+      if (routeMatchId) {
+        navigate(
+          tab === "commentary"
+            ? `/dashboard/match/${routeMatchId}`
+            : `/dashboard/match/${routeMatchId}/${tab}`,
+        );
+        return;
+      }
+      navigate(tab === "commentary" ? "/dashboard" : `/dashboard/${tab}`);
+    },
+    [navigate, routeMatchId],
+  );
+
+  // Keep selectedMatchId strictly synced with the dedicated /dashboard/match/:matchId route
+  useEffect(() => {
+    setSelectedMatchId(routeMatchId ?? null);
+    if (!routeMatchId) {
+      setScorecardModalOpen(false);
+      setSummaryModalOpen(false);
+    }
+  }, [routeMatchId]);
 
   activeMatchIdRef.current = selectedMatchId;
 
@@ -146,9 +180,6 @@ export default function Dashboard() {
       };
       const sorted = [...data.matches].sort((a, b) => order[a.status] - order[b.status]);
       setMatches(sorted);
-      setSelectedMatchId((prev) =>
-        prev && sorted.some((m) => m.id === prev) ? prev : sorted[0]?.id ?? null,
-      );
     } catch (err) {
       showError(getApiErrorMessage(err, "Failed to load matches."));
     } finally {
@@ -550,9 +581,41 @@ export default function Dashboard() {
   };
 
   const filteredMatches = useMemo(() => {
-    if (statusTab === "all") return matches;
-    return matches.filter((m) => m.status === statusTab);
-  }, [matches, statusTab]);
+    const q = searchQuery.trim().toLowerCase();
+    return matches.filter((m) => {
+      if (statusTab !== "all" && m.status !== statusTab) return false;
+      if (!q) return true;
+      const inTitle = m.title.toLowerCase().includes(q);
+      const inVenue = m.venue.toLowerCase().includes(q);
+      const inTeams = m.teams.some(
+        (t) =>
+          t.name.toLowerCase().includes(q) || t.shortName.toLowerCase().includes(q),
+      );
+      return inTitle || inVenue || inTeams;
+    });
+  }, [matches, statusTab, searchQuery]);
+
+  // Load prediction leaderboard for the selected match (used in right rail & Leaderboard tab)
+  useEffect(() => {
+    if (!selectedMatchId || !user) {
+      setLeaderboard([]);
+      return;
+    }
+    let active = true;
+    api
+      .get<{ leaderboard: FanLeaderboardEntry[] }>(
+        `/predictions/leaderboard?matchId=${encodeURIComponent(selectedMatchId)}&limit=15`,
+      )
+      .then(({ data }) => {
+        if (active) setLeaderboard(data.leaderboard);
+      })
+      .catch(() => {
+        if (active) setLeaderboard([]);
+      });
+    return () => {
+      active = false;
+    };
+  }, [selectedMatchId, user, predictionsRefreshTick]);
 
   const currentInnings = useMemo(() => {
     if (selectedInningsNumber !== null) {
@@ -604,486 +667,224 @@ export default function Dashboard() {
 
   if (!user) return null;
 
-  const battingTeamId = currentInnings ? resolveId(currentInnings.battingTeam) : null;
-  const battingTeam = battingTeamId
-    ? selectedMatch?.teams.find((t) => t.id === battingTeamId) ?? null
-    : null;
+  const teamA = selectedMatch?.teams[0] ?? null;
+  const teamB = selectedMatch?.teams[1] ?? null;
+  const matchResult = selectedMatch?.result ?? scorecard?.match.result ?? null;
+  const winProb = computeWinProbability(
+    currentInnings,
+    inningsList,
+    teamA?.id,
+    teamB?.id,
+    selectedMatch?.status ?? "upcoming",
+    matchResult,
+  );
 
   return (
-    <div className="min-h-screen w-full bg-[#F8FAFC] flex flex-col">
-      <header className="sticky top-0 z-20 border-b border-[#E2E8F0] bg-white">
-        <div className="mx-auto flex h-16 max-w-7xl items-center justify-between gap-4 px-4 sm:px-6 lg:px-8">
-          <Link
-            to="/"
-            className="inline-flex items-center gap-2.5 rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3B82F6]"
-          >
-            <img
-              src="/logo.png"
-              alt="Krikbuzz Live logo"
-              className="h-9 w-9 shrink-0 rounded-md object-contain"
+    <div className="min-h-screen w-full bg-[#F1F5FB] flex">
+      <FanSidebar
+        activeTab={centreTab}
+        onSelectTab={setCentreTab}
+        collapsed={sidebarCollapsed}
+        onToggleCollapse={() => setSidebarCollapsed((c) => !c)}
+        mobileOpen={mobileMenuOpen}
+        onCloseMobile={() => setMobileMenuOpen(false)}
+        isAdmin={user.role === "admin"}
+        loggingOut={loggingOut}
+        onLogout={() => void handleLogout()}
+        userName={user.name}
+      />
+
+      <div className="flex min-w-0 flex-1 flex-col">
+        <FanHeader
+          liveCount={liveCount}
+          matchStatus={selectedMatch?.status}
+          wsConnected={wsStatus === "connected"}
+          searchQuery={searchQuery}
+          onSearchChange={setSearchQuery}
+          matchesLoading={matchesLoading}
+          onRefreshMatches={() => void fetchMatches()}
+          onOpenMobileMenu={() => setMobileMenuOpen(true)}
+          userName={user.name}
+          onOpenProfile={() => setCentreTab("profile")}
+        />
+
+        <main className="mx-auto w-full max-w-[1440px] flex-1 p-4 sm:p-5">
+          {centreTab === "profile" ? (
+            <FanProfileView
+              user={user}
+              loggingOut={loggingOut}
+              onLogout={() => void handleLogout()}
             />
-            <div className="leading-tight">
-              <p className="text-base font-extrabold tracking-tight text-[#111827]">
-                Krikbuzz<span className="text-[#3B82F6]">.</span>Live
-              </p>
-              <p className="hidden text-[10px] font-bold uppercase tracking-[0.14em] text-[#64748B] sm:block">
-                Fan Live Centre
-              </p>
+          ) : matchesLoading && matches.length === 0 ? (
+            <div className="flex justify-center rounded-2xl border border-[#E2E8F0] bg-white py-20">
+              <Loader size="md" text="Loading matches..." />
             </div>
-          </Link>
-
-          <div className="flex items-center gap-2.5">
-            <span
-              className={`hidden sm:inline-flex h-8 items-center gap-1.5 rounded-full border px-3 text-xs font-bold ${
-                selectedMatch?.status !== "live"
-                  ? "border-[#E2E8F0] bg-[#F8FAFC] text-[#64748B]"
-                  : wsStatus === "connected"
-                    ? "border-[#A7F3D0] bg-[#ECFDF5] text-[#047857]"
-                    : "border-[#CBD5E1] bg-[#F1F5F9] text-[#475569]"
-              }`}
-            >
-              {selectedMatch?.status === "live" ? (
-                wsStatus === "connected" ? (
-                  <Wifi className="h-3.5 w-3.5" strokeWidth={2.25} />
-                ) : (
-                  <WifiOff className="h-3.5 w-3.5" strokeWidth={2.25} />
-                )
-              ) : null}
-              {selectedMatch?.status === "completed"
-                ? "Final Result"
-                : selectedMatch?.status === "upcoming"
-                  ? "Upcoming"
-                  : wsStatus === "connected"
-                    ? "Live Feed"
-                    : "Syncing"}
-            </span>
-
-            {user.role === "admin" && (
-              <Link
-                to="/admin"
-                className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-[#BFDBFE] bg-[#EFF6FF] px-3 text-xs font-bold text-[#1D4ED8] hover:bg-[#DBEAFE] transition-colors"
-              >
-                <ShieldCheck className="h-3.5 w-3.5" strokeWidth={2.25} />
-                Admin
-              </Link>
-            )}
-
-            <button
-              type="button"
-              onClick={() => void handleLogout()}
-              disabled={loggingOut}
-              className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-[#111827] px-3.5 text-xs font-semibold text-white hover:bg-[#1F2937] transition-colors cursor-pointer disabled:opacity-60"
-            >
-              <LogOut className="h-3.5 w-3.5" strokeWidth={2} />
-              <span className="hidden sm:inline">{loggingOut ? "Logging out..." : "Logout"}</span>
-            </button>
-          </div>
-        </div>
-      </header>
-
-      <main className="mx-auto w-full max-w-7xl flex-1 space-y-6 px-4 py-6 sm:px-6 lg:px-8">
-        <div className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
-          <div>
-            <p className="text-[11px] font-bold uppercase tracking-[0.14em] text-[#2563EB]">
-              Welcome back, {user.name}
-            </p>
-            <h1 className="mt-1 text-2xl sm:text-3xl font-extrabold tracking-tight text-[#111827]">
-              Live Match Dashboard
-            </h1>
-            <p className="mt-1 text-sm text-[#64748B]">
-              Real-time ball-by-ball scores, commentary, and full scorecards.
-              {liveCount > 0 ? ` ${liveCount} match${liveCount === 1 ? "" : "es"} live now.` : ""}
-            </p>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2">
-            <div className="inline-flex rounded-lg border border-[#E2E8F0] bg-white p-1">
-              {STATUS_TABS.map((t) => (
-                <button
-                  key={t.value}
-                  type="button"
-                  onClick={() => setStatusTab(t.value)}
-                  className={`h-8 rounded-md px-3 text-xs font-bold transition-colors cursor-pointer ${
-                    statusTab === t.value
-                      ? "bg-[#111827] text-white"
-                      : "text-[#475569] hover:bg-[#F1F5F9]"
-                  }`}
-                >
-                  {t.label}
-                </button>
-              ))}
-            </div>
-
-            <button
-              type="button"
-              onClick={() => void fetchMatches()}
-              aria-label="Refresh matches"
-              className="inline-flex h-10 w-10 items-center justify-center rounded-lg border border-[#E2E8F0] bg-white text-[#475569] hover:bg-[#F1F5F9] cursor-pointer"
-            >
-              <RefreshCw className={`h-4 w-4 ${matchesLoading ? "animate-spin" : ""}`} strokeWidth={2} />
-            </button>
-          </div>
-        </div>
-
-        {matchesLoading && matches.length === 0 ? (
-          <div className="flex justify-center rounded-xl border border-[#E2E8F0] bg-white py-20">
-            <Loader size="md" text="Loading matches..." />
-          </div>
-        ) : filteredMatches.length === 0 ? (
-          <div className="rounded-xl border border-[#E2E8F0] bg-white px-6 py-16 text-center">
-            <Radio className="mx-auto h-8 w-8 text-[#94A3B8]" strokeWidth={1.75} />
-            <h2 className="mt-3 text-base font-extrabold text-[#111827]">
-              No {statusTab === "all" ? "" : `${statusTab} `}matches right now
-            </h2>
-            <p className="mt-1 text-sm text-[#64748B]">
-              Check back soon for live cricket coverage.
-            </p>
-          </div>
-        ) : (
-          <>
-            <section aria-label="Matches strip" className="flex gap-3 overflow-x-auto pb-1">
-              {filteredMatches.map((match) => {
-                const selected = match.id === selectedMatchId;
-                const [teamA, teamB] = match.teams;
-                return (
-                  <button
-                    key={match.id}
-                    type="button"
-                    onClick={() => setSelectedMatchId(match.id)}
-                    className={`flex min-w-[260px] shrink-0 flex-col gap-2 rounded-xl border p-4 text-left transition-colors cursor-pointer ${
-                      selected
-                        ? "border-[#2563EB] bg-[#EFF6FF]"
-                        : "border-[#E2E8F0] bg-white hover:border-[#CBD5E1]"
-                    }`}
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <MatchFormatBadge format={match.format} />
-                      <MatchStatusBadge status={match.status} />
-                    </div>
-                    {teamA && teamB && (
-                      <div className="flex items-center gap-2 text-sm font-extrabold text-[#111827]">
-                        <TeamLogo
-                          name={teamA.name}
-                          shortName={teamA.shortName}
-                          accentColor={teamA.primaryColor || "#2563EB"}
-                          logoUrl={teamA.logo}
-                          size="sm"
-                        />
-                        <span>{teamA.shortName}</span>
-                        <span className="text-[10px] font-bold text-[#94A3B8]">VS</span>
-                        <TeamLogo
-                          name={teamB.name}
-                          shortName={teamB.shortName}
-                          accentColor={teamB.primaryColor || "#111827"}
-                          logoUrl={teamB.logo}
-                          size="sm"
-                        />
-                        <span>{teamB.shortName}</span>
-                      </div>
-                    )}
-                    <p className="truncate text-xs font-medium text-[#64748B]">
-                      {match.venue} · {formatStartTime(match.startTime)}
-                    </p>
-                  </button>
+          ) : !routeMatchId ? (
+            <FanMatchesGrid
+              matches={filteredMatches}
+              statusTab={statusTab}
+              onStatusChange={setStatusTab}
+              onOpenMatch={(id) => {
+                navigate(
+                  centreTab === "commentary"
+                    ? `/dashboard/match/${id}`
+                    : `/dashboard/match/${id}/${centreTab}`,
                 );
-              })}
-            </section>
+              }}
+              heading={
+                centreTab === "commentary"
+                  ? "Matches"
+                  : centreTab === "predictions"
+                    ? "Select a Match for Predictions & Leaderboard"
+                    : centreTab === "chat"
+                      ? "Select a Match for Fan Chat"
+                      : "Select a Match to Ask AI"
+              }
+              subheading={
+                centreTab === "commentary"
+                  ? "Click any match card to open its dedicated live centre."
+                  : "Pick any match below to open that section."
+              }
+            />
+          ) : !selectedMatch ? (
+            <div className="rounded-2xl border border-[#E2E8F0] bg-white px-6 py-16 text-center">
+              <Radio className="mx-auto h-8 w-8 text-[#94A3B8]" strokeWidth={1.75} />
+              <h2 className="mt-3 text-base font-extrabold text-[#111827]">Match not found</h2>
+              <p className="mt-1 text-sm text-[#64748B]">
+                This match may have been removed or is unavailable.
+              </p>
+              <button
+                type="button"
+                onClick={() => navigate("/dashboard")}
+                className="mt-4 inline-flex h-9 items-center gap-1.5 rounded-lg bg-[#111827] px-4 text-xs font-bold text-white hover:bg-[#1F2937] cursor-pointer"
+              >
+                <ArrowLeft className="h-3.5 w-3.5" strokeWidth={2.25} />
+                Back to Matches
+              </button>
+            </div>
+          ) : (
+            <div
+              className={
+                centreTab === "commentary"
+                  ? "grid grid-cols-1 gap-4 xl:grid-cols-[minmax(0,1fr)_310px]"
+                  : "flex h-[calc(100vh-104px)] w-full flex-col overflow-hidden"
+              }
+            >
+              <div
+                className={
+                  centreTab === "commentary"
+                    ? "min-w-0 space-y-4"
+                    : "flex min-w-0 flex-1 flex-col space-y-4"
+                }
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <button
+                    type="button"
+                    onClick={() => navigate("/dashboard")}
+                    className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[#E2E8F0] bg-white px-3 text-xs font-bold text-[#334155] hover:border-[#2563EB] hover:text-[#1D4ED8] cursor-pointer"
+                  >
+                    <ArrowLeft className="h-3.5 w-3.5" strokeWidth={2.25} />
+                    All Matches
+                  </button>
 
-            {selectedMatch && (
-              <>
-                <section className="overflow-hidden rounded-xl border border-[#E2E8F0] bg-[#111827] text-white">
-                  <div className="flex flex-col gap-5 p-5 sm:flex-row sm:items-center sm:justify-between sm:p-6">
-                    <div className="min-w-0">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <MatchFormatBadge format={selectedMatch.format} />
-                        <MatchStatusBadge status={selectedMatch.status} />
-                        <span className="inline-flex items-center gap-1 text-xs font-medium text-[#94A3B8]">
-                          <MapPin className="h-3.5 w-3.5" strokeWidth={2} />
-                          {selectedMatch.venue}
-                        </span>
-                      </div>
-
-                      <h2 className="mt-2.5 text-xl sm:text-2xl font-extrabold tracking-tight text-white">
-                        {selectedMatch.title}
-                      </h2>
-
-                      <p className="mt-1 inline-flex items-center gap-1.5 text-xs font-medium text-[#94A3B8] tabular-nums">
-                        <Calendar className="h-3.5 w-3.5" strokeWidth={2} />
-                        {formatStartTime(selectedMatch.startTime)}
-                      </p>
-                    </div>
-
-                    {currentInnings ? (
-                      <div className="flex items-center gap-4 rounded-xl border border-white/10 bg-[#181F2E] px-5 py-4">
-                        {battingTeam && (
-                          <TeamLogo
-                            name={battingTeam.name}
-                            shortName={battingTeam.shortName}
-                            accentColor={battingTeam.primaryColor || "#2563EB"}
-                            logoUrl={battingTeam.logo}
-                            size="lg"
-                          />
-                        )}
-                        <div>
-                          <p className="text-[11px] font-bold uppercase tracking-[0.14em] text-[#94A3B8]">
-                            {battingTeam?.shortName ?? "INN"} · Innings{" "}
-                            {currentInnings.inningsNumber}
-                          </p>
-                          <div className="flex items-baseline gap-2.5">
-                            <span className="text-3xl sm:text-4xl font-extrabold tracking-tight tabular-nums">
-                              {currentInnings.totalRuns}/{currentInnings.wickets}
-                            </span>
-                            <span className="text-sm font-bold text-[#94A3B8] tabular-nums">
-                              ({currentInnings.overs}
-                              {currentInnings.maxOvers ? `/${currentInnings.maxOvers}` : ""})
-                            </span>
-                          </div>
-                          <div className="mt-1 flex flex-wrap items-center gap-2 text-xs font-bold tabular-nums">
-                            <span className="text-[#93C5FD]">
-                              CRR {currentInnings.runRate.toFixed(2)}
-                            </span>
-                            {currentInnings.target !== null && (
-                              <span className="text-[#FCD34D]">
-                                Target {currentInnings.target} · RRR{" "}
-                                {currentInnings.requiredRunRate?.toFixed(2) ?? "—"}
-                              </span>
-                            )}
-                          </div>
-                        </div>
-                      </div>
-                    ) : (
-                      <div className="rounded-xl border border-white/10 bg-[#181F2E] px-5 py-4 text-sm font-semibold text-[#CBD5E1]">
-                        Match has not started yet.
-                      </div>
-                    )}
-                  </div>
-
-                  {currentInnings && currentInnings.maxOvers && (
-                    <div className="border-t border-white/10 bg-[#0F172A] px-5 py-2.5 sm:px-6">
-                      <div className="flex items-center justify-between text-[10px] font-bold uppercase tracking-[0.12em] text-[#94A3B8] tabular-nums">
-                        <span>Innings Progress</span>
-                        <span>
-                          {currentInnings.overs} / {currentInnings.maxOvers} overs
-                        </span>
-                      </div>
-                      <div className="mt-1.5 h-2 w-full overflow-hidden rounded-full bg-white/10">
-                        <div
-                          className="h-full rounded-full bg-[#10B981] transition-all duration-300"
-                          style={{
-                            width: `${Math.min(
-                              100,
-                              Math.round(
-                                (currentInnings.legalBalls / (currentInnings.maxOvers * 6)) * 100,
-                              ),
-                            )}%`,
-                          }}
-                        />
-                      </div>
-                    </div>
+                  {centreTab !== "commentary" && (
+                    <span className="text-[11px] font-bold uppercase tracking-wider text-[#64748B]">
+                      {centreTab === "predictions"
+                        ? "Predictions & Leaderboard"
+                        : centreTab === "chat"
+                          ? "Fan Chat"
+                          : "Ask the Match"}
+                    </span>
                   )}
+                </div>
 
-                  {currentInnings && (
-                    <div className="grid grid-cols-1 divide-y divide-white/10 border-t border-white/10 bg-[#181F2E] sm:grid-cols-3 sm:divide-x sm:divide-y-0">
-                      <div className="px-5 py-3">
-                        <p className="text-[10px] font-bold uppercase tracking-[0.12em] text-[#94A3B8]">
-                          Striker
-                        </p>
-                        <p className="truncate text-sm font-extrabold text-white">
-                          {playerName(currentInnings.currentStriker)} *
-                        </p>
-                      </div>
-                      <div className="px-5 py-3">
-                        <p className="text-[10px] font-bold uppercase tracking-[0.12em] text-[#94A3B8]">
-                          Non-Striker
-                        </p>
-                        <p className="truncate text-sm font-bold text-[#E2E8F0]">
-                          {playerName(currentInnings.currentNonStriker)}
-                        </p>
-                      </div>
-                      <div className="px-5 py-3">
-                        <p className="text-[10px] font-bold uppercase tracking-[0.12em] text-[#94A3B8]">
-                          Bowler
-                        </p>
-                        <p className="truncate text-sm font-extrabold text-white">
-                          {playerName(currentInnings.currentBowler)}
-                        </p>
-                      </div>
-                    </div>
-                  )}
-                </section>
-
-                {(() => {
-                  const matchResult = selectedMatch.result ?? scorecard?.match.result ?? null;
-                  if (selectedMatch.status === "completed" && matchResult) {
-                    return (
-                      <WinnerBanner
-                        result={matchResult}
-                        inningsList={inningsList}
-                        teams={selectedMatch.teams.map((t) => ({
-                          id: t.id,
-                          name: t.name,
-                          shortName: t.shortName,
-                        }))}
-                      />
-                    );
-                  }
-                  return null;
-                })()}
-
-                {inningsList.length > 1 && (
-                  <div className="flex flex-wrap items-center gap-2">
-                    {inningsList.map((inn) => {
-                      const active = currentInnings?.inningsNumber === inn.inningsNumber;
-                      const team = selectedMatch.teams.find(
-                        (t) => t.id === resolveId(inn.battingTeam),
-                      );
-                      return (
-                        <button
-                          key={inn.id}
-                          type="button"
-                          onClick={() => setSelectedInningsNumber(inn.inningsNumber)}
-                          className={`inline-flex h-9 items-center gap-2 rounded-lg border px-3.5 text-xs font-bold tabular-nums transition-colors cursor-pointer ${
-                            active
-                              ? "border-[#2563EB] bg-[#EFF6FF] text-[#1D4ED8]"
-                              : "border-[#E2E8F0] bg-white text-[#475569] hover:bg-[#F8FAFC]"
-                          }`}
-                        >
-                          <span>
-                            Innings {inn.inningsNumber} ({team?.shortName ?? "—"})
-                          </span>
-                          <span className="font-extrabold">
-                            {inn.totalRuns}/{inn.wickets} ({inn.overs})
-                          </span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                )}
-
-                <nav
-                  aria-label="Match centre sections"
-                  className="grid grid-cols-2 gap-2.5 sm:grid-cols-4"
-                >
-                  {(
-                    [
-                      {
-                        id: "commentary" as const,
-                        label: "Live Commentary",
-                        desc: "Scores, balls & AI updates",
-                        icon: Radio,
-                      },
-                      {
-                        id: "predictions" as const,
-                        label: "Predictions",
-                        desc: "Predict runs & leaderboard",
-                        icon: Target,
-                      },
-                      {
-                        id: "chat" as const,
-                        label: "Fan Chat",
-                        desc: "Moderated live discussion",
-                        icon: MessageCircle,
-                      },
-                      {
-                        id: "ask" as const,
-                        label: "Ask the Match",
-                        desc: "Grounded AI Q&A",
-                        icon: Sparkles,
-                      },
-                    ]
-                  ).map((item) => {
-                    const Icon = item.icon;
-                    const active = centreTab === item.id;
-                    return (
-                      <button
-                        key={item.id}
-                        type="button"
-                        onClick={() => setCentreTab(item.id)}
-                        className={`flex items-start gap-3 rounded-xl border p-3.5 text-left transition-colors cursor-pointer ${
-                          active
-                            ? "border-[#2563EB] bg-[#111827] text-white"
-                            : "border-[#E2E8F0] bg-white text-[#111827] hover:border-[#94A3B8]"
-                        }`}
-                      >
-                        <span
-                          className={`inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border ${
-                            active
-                              ? "border-[#3B82F6]/40 bg-[#3B82F6]/20 text-[#93C5FD]"
-                              : "border-[#E2E8F0] bg-[#F8FAFC] text-[#475569]"
-                          }`}
-                        >
-                          <Icon className="h-4 w-4" strokeWidth={2.25} />
-                        </span>
-                        <div className="min-w-0">
-                          <p className="truncate text-xs font-extrabold">{item.label}</p>
-                          <p
-                            className={`truncate text-[11px] font-medium ${
-                              active ? "text-[#94A3B8]" : "text-[#64748B]"
-                            }`}
-                          >
-                            {item.desc}
-                          </p>
-                        </div>
-                      </button>
-                    );
-                  })}
-                </nav>
+                <FanMatchHero
+                  match={selectedMatch}
+                  inningsList={inningsList}
+                  currentInnings={currentInnings}
+                  matchResult={matchResult}
+                  onSelectInnings={setSelectedInningsNumber}
+                  compact={centreTab !== "commentary"}
+                  onExpand={() => setCentreTab("commentary")}
+                />
 
                 {loadingMatchState ? (
-                  <div className="flex justify-center rounded-xl border border-[#E2E8F0] bg-white py-16">
+                  <div className="flex justify-center rounded-2xl border border-[#E2E8F0] bg-white py-16">
                     <Loader size="md" text="Loading live scorecard..." />
                   </div>
                 ) : centreTab === "predictions" ? (
-                  <PredictionPanel
-                    matchId={selectedMatch.id}
-                    matchTitle={selectedMatch.title}
-                    inningsNumber={currentInnings?.inningsNumber ?? null}
-                    refreshSignal={predictionsRefreshTick}
-                    currentUserId={user.id}
-                  />
-                ) : centreTab === "chat" ? (
-                  <LiveChatPanel
-                    matchId={selectedMatch.id}
-                    messages={chatMessages}
-                    loading={loadingChat}
-                    currentUserId={user.id}
-                    onMessageAccepted={handleChatAccepted}
-                  />
-                ) : centreTab === "ask" ? (
-                  <AskMatchPanel matchId={selectedMatch.id} />
-                ) : (
-                  <div className="space-y-6">
-                    {currentInnings && (
-                      <InningsSummaryCard
-                        matchId={selectedMatch.id}
-                        inningsNumber={currentInnings.inningsNumber}
-                      />
-                    )}
-                    <ScorecardPanel
-                      recentBalls={filteredRecentBalls}
-                      scorecardInnings={currentScorecardInnings}
-                      totalBallsAvailable={totalBallsInMatch}
-                      loadingAllBalls={loadingAllBalls}
-                      onLoadAllBalls={() => void handleLoadAllBalls()}
-                    />
-                    <CommentaryPanel
-                      items={commentaryItems}
-                      loading={loadingCommentary}
-                      hasMore={commentaryPage < commentaryTotalPages}
-                      loadingMore={loadingMoreCommentary}
-                      onLoadMore={() => {
-                        if (selectedMatchId) {
-                          void fetchCommentary(selectedMatchId, commentaryPage + 1, true);
-                        }
-                      }}
+                  <div className="min-h-0 flex-1 overflow-y-auto rounded-2xl border border-[#E2E8F0] bg-white p-4 sm:p-5">
+                    <PredictionPanel
+                      matchId={selectedMatch.id}
+                      matchTitle={selectedMatch.title}
+                      matchStatus={selectedMatch.status}
+                      inningsNumber={currentInnings?.inningsNumber ?? null}
+                      refreshSignal={predictionsRefreshTick}
+                      currentUserId={user.id}
                     />
                   </div>
+                ) : centreTab === "chat" ? (
+                  <div className="flex min-h-0 flex-1 flex-col">
+                    <LiveChatPanel
+                      matchId={selectedMatch.id}
+                      messages={chatMessages}
+                      loading={loadingChat}
+                      currentUserId={user.id}
+                      onMessageAccepted={handleChatAccepted}
+                    />
+                  </div>
+                ) : centreTab === "ask" ? (
+                  <div className="flex min-h-0 flex-1 flex-col">
+                    <AskMatchPanel matchId={selectedMatch.id} />
+                  </div>
+                ) : (
+                  <FanLiveMatchPage
+                    match={selectedMatch}
+                    currentInnings={currentInnings}
+                    scorecardInnings={currentScorecardInnings}
+                    recentBalls={filteredRecentBalls}
+                    totalBallsInMatch={totalBallsInMatch}
+                    loadingAllBalls={loadingAllBalls}
+                    onLoadAllBalls={() => void handleLoadAllBalls()}
+                    playerName={playerName}
+                    commentaryItems={commentaryItems}
+                    loadingCommentary={loadingCommentary}
+                    hasMoreCommentary={commentaryPage < commentaryTotalPages}
+                    loadingMoreCommentary={loadingMoreCommentary}
+                    onLoadMoreCommentary={() => {
+                      if (selectedMatchId) {
+                        void fetchCommentary(selectedMatchId, commentaryPage + 1, true);
+                      }
+                    }}
+                    scorecardModalOpen={scorecardModalOpen}
+                    onOpenScorecardModal={() => setScorecardModalOpen(true)}
+                    onCloseScorecardModal={() => setScorecardModalOpen(false)}
+                    summaryModalOpen={summaryModalOpen}
+                    onOpenSummaryModal={() => setSummaryModalOpen(true)}
+                    onCloseSummaryModal={() => setSummaryModalOpen(false)}
+                  />
                 )}
-              </>
-            )}
-          </>
-        )}
-      </main>
+              </div>
+
+              {centreTab === "commentary" && (
+                <FanRightRail
+                  matchId={selectedMatch.id}
+                  matchStatus={selectedMatch.status}
+                  teamAName={teamA?.name ?? "Team A"}
+                  teamBName={teamB?.name ?? "Team B"}
+                  teamAPct={winProb.teamAPct}
+                  teamBPct={winProb.teamBPct}
+                  inningsNumber={currentInnings?.inningsNumber ?? null}
+                  predictionsRefreshTick={predictionsRefreshTick}
+                  leaderboard={leaderboard}
+                  chatMessages={chatMessages}
+                  onNavigateTab={setCentreTab}
+                />
+              )}
+            </div>
+          )}
+        </main>
+      </div>
     </div>
   );
 }

@@ -20,6 +20,7 @@ interface PredictionRecord {
 
 interface PredictionStateResponse {
   matchId: string;
+  matchStatus?: "upcoming" | "live" | "completed";
   inningsNumber: number | null;
   inningsStatus: "in_progress" | "completed" | null;
   nextPredictableOver: number | null;
@@ -41,6 +42,7 @@ interface LeaderboardEntry {
 interface PredictionPanelProps {
   matchId: string;
   matchTitle: string;
+  matchStatus?: "upcoming" | "live" | "completed";
   inningsNumber: number | null;
   refreshSignal: number;
   currentUserId: string;
@@ -55,6 +57,7 @@ const BUCKET_OPTIONS: { value: PredictionBucket; label: string; hint: string }[]
 export default function PredictionPanel({
   matchId,
   matchTitle,
+  matchStatus,
   inningsNumber,
   refreshSignal,
   currentUserId,
@@ -95,7 +98,9 @@ export default function PredictionPanel({
         ) ?? null
       : null;
 
+  const effectiveMatchStatus = state?.matchStatus ?? matchStatus;
   const isOpen =
+    effectiveMatchStatus === "live" &&
     state?.inningsStatus === "in_progress" &&
     targetOver !== null &&
     !existingForTarget;
@@ -149,7 +154,15 @@ export default function PredictionPanel({
             }`}
           >
             {!isOpen && <Lock className="h-3 w-3" strokeWidth={2.25} />}
-            {isOpen ? "Open" : existingForTarget ? "Submitted" : "Closed"}
+            {isOpen
+              ? "Open"
+              : existingForTarget
+                ? "Submitted"
+                : effectiveMatchStatus === "completed"
+                  ? "Match Ended"
+                  : effectiveMatchStatus === "upcoming"
+                    ? "Not Started"
+                    : "Closed"}
           </span>
         </div>
 
@@ -201,7 +214,11 @@ export default function PredictionPanel({
                 ? `Prediction locked: ${existingForTarget.bucket} runs`
                 : isOpen
                   ? `Submit Over ${(targetOver ?? 0) + 1} Prediction`
-                  : "No upcoming over open"}
+                  : effectiveMatchStatus === "completed"
+                    ? "Predictions closed — match completed"
+                    : effectiveMatchStatus === "upcoming"
+                      ? "Predictions open once the match starts"
+                      : "No upcoming over open"}
           </button>
 
           <p className="text-[11px] font-medium text-[#94A3B8]">

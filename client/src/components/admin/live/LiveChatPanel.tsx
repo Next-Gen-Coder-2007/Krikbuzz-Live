@@ -55,7 +55,7 @@ export default function LiveChatPanel({
   return (
     <section
       aria-label="Live fan chat"
-      className="overflow-hidden rounded-xl border border-[#E2E8F0] bg-white"
+      className="flex h-full min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-[#E2E8F0] bg-white"
     >
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E2E8F0] bg-[#F8FAFC] px-5 py-4">
         <div className="flex items-center gap-2.5">
@@ -77,15 +77,17 @@ export default function LiveChatPanel({
         </span>
       </div>
 
-      <div className="max-h-72 overflow-y-auto px-5 py-4 space-y-2.5">
+      <div className="flex flex-1 flex-col overflow-y-auto px-5 py-4 space-y-2.5">
         {loading ? (
-          <p className="py-6 text-center text-xs font-medium text-[#64748B]">
-            Loading chat...
-          </p>
+          <div className="flex flex-1 items-center justify-center">
+            <p className="text-xs font-medium text-[#64748B]">Loading chat...</p>
+          </div>
         ) : messages.length === 0 ? (
-          <p className="py-6 text-center text-xs font-medium text-[#64748B]">
-            No messages yet. Say hello to fellow fans!
-          </p>
+          <div className="flex flex-1 flex-col items-center justify-center text-center">
+            <MessageCircle className="h-8 w-8 text-[#CBD5E1]" strokeWidth={1.75} />
+            <p className="mt-2 text-sm font-bold text-[#334155]">No messages yet</p>
+            <p className="mt-0.5 text-xs text-[#64748B]">Say hello to fellow fans below!</p>
+          </div>
         ) : (
           messages.map((msg) => {
             const isMe = msg.userId === currentUserId;
@@ -125,7 +127,7 @@ export default function LiveChatPanel({
 
       <form
         onSubmit={(e) => void handleSubmit(e)}
-        className="border-t border-[#E2E8F0] bg-[#F8FAFC] p-4 space-y-2"
+        className="shrink-0 border-t border-[#E2E8F0] bg-[#F8FAFC] p-4 space-y-2"
       >
         {rejectionNotice && (
           <p className="rounded-lg border border-[#FECACA] bg-[#FEF2F2] px-3 py-2 text-xs font-semibold text-[#B91C1C]">
