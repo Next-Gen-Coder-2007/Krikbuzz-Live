@@ -140,6 +140,20 @@ export function broadcastCommentaryGenerated(
   });
 }
 
+export function broadcastMatchCompleted(
+  matchId: string,
+  result: Record<string, unknown>,
+): void {
+  const cycleId = getMatchCycleId(matchId);
+  broadcastToMatch(matchId, {
+    type: "match_completed",
+    matchId,
+    ...(cycleId ? { cycleId } : {}),
+    status: "completed",
+    result,
+  });
+}
+
 export function attachMatchWebSocket(
   httpServer: HttpServer,
   allowedOrigins?: string[],
