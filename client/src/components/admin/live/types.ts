@@ -135,6 +135,16 @@ export interface ScorecardInnings extends LiveInnings {
   fallOfWickets: FallOfWicket[];
 }
 
+export interface MatchResult {
+  winnerTeamId: string | null;
+  winnerName: string | null;
+  winnerShortName: string | null;
+  margin: string;
+  summary: string;
+  isTie: boolean;
+  completedAt: string;
+}
+
 export interface MatchScorecard {
   match: {
     id: string;
@@ -143,6 +153,7 @@ export interface MatchScorecard {
     venue: string;
     startTime: string;
     status: "upcoming" | "live" | "completed";
+    result?: MatchResult | null;
     teams: {
       _id: string;
       name: string;

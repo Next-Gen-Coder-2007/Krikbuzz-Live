@@ -29,6 +29,16 @@ export interface MatchPlayingXIEntry {
   players: MatchPlayerRef[];
 }
 
+export interface MatchResult {
+  winnerTeamId: string | null;
+  winnerName: string | null;
+  winnerShortName: string | null;
+  margin: string;
+  summary: string;
+  isTie: boolean;
+  completedAt: string;
+}
+
 export interface Match {
   id: string;
   title: string;
@@ -38,6 +48,7 @@ export interface Match {
   venue: string;
   startTime: string;
   status: MatchStatus;
+  result?: MatchResult | null;
   createdBy: {
     id: string;
     name?: string;

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { CommentaryItem, LiveBall, LiveInnings } from "./types.ts";
+import type { CommentaryItem, LiveBall, LiveInnings, MatchResult } from "./types.ts";
 
 export type WsStatus = "disconnected" | "connecting" | "connected" | "reconnecting";
 
@@ -10,6 +10,7 @@ interface UseMatchWebSocketOptions {
   onBall: (ball: LiveBall, innings?: LiveInnings, isReplay?: boolean) => void;
   onInningsUpdate: (innings: LiveInnings) => void;
   onCommentary?: (item: CommentaryItem) => void;
+  onMatchCompleted?: (result: MatchResult) => void;
   onSnapshot?: (innings: LiveInnings[], lastSequence: number, cycleId?: string) => void;
   onReset?: (cycleId: string) => void;
   onResyncRequired?: (latestSequence: number) => void;
@@ -39,6 +40,7 @@ export function useMatchWebSocket({
   onBall,
   onInningsUpdate,
   onCommentary,
+  onMatchCompleted,
   onSnapshot,
   onReset,
   onResyncRequired,
@@ -53,6 +55,7 @@ export function useMatchWebSocket({
     onBall,
     onInningsUpdate,
     onCommentary,
+    onMatchCompleted,
     onSnapshot,
     onReset,
     onResyncRequired,
@@ -62,6 +65,7 @@ export function useMatchWebSocket({
     onBall,
     onInningsUpdate,
     onCommentary,
+    onMatchCompleted,
     onSnapshot,
     onReset,
     onResyncRequired,
@@ -129,6 +133,7 @@ export function useMatchWebSocket({
             ball?: LiveBall;
             innings?: LiveInnings | LiveInnings[];
             commentary?: CommentaryItem;
+            result?: MatchResult;
           };
 
           if (data.matchId && data.matchId !== subscribedMatchId) return;
@@ -187,6 +192,8 @@ export function useMatchWebSocket({
             callbacksRef.current.onInningsUpdate(data.innings);
           } else if (data.type === "COMMENTARY_GENERATED" && data.commentary) {
             callbacksRef.current.onCommentary?.(data.commentary);
+          } else if (data.type === "match_completed" && data.result) {
+            callbacksRef.current.onMatchCompleted?.(data.result);
           }
         } catch {
           // Ignore malformed payloads
