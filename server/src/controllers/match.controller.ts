@@ -170,6 +170,20 @@ function formatMatch(match: IMatch & { _id: mongoose.Types.ObjectId }) {
     venue: match.venue,
     startTime: match.startTime.toISOString(),
     status: match.status,
+    result: match.result
+      ? {
+          winnerTeamId: match.result.winnerTeamId?.toString() ?? null,
+          winnerName: match.result.winnerName ?? null,
+          winnerShortName: match.result.winnerShortName ?? null,
+          margin: match.result.margin,
+          summary: match.result.summary,
+          isTie: Boolean(match.result.isTie),
+          completedAt:
+            match.result.completedAt instanceof Date
+              ? match.result.completedAt.toISOString()
+              : String(match.result.completedAt),
+        }
+      : null,
     createdBy,
     createdAt: match.createdAt.toISOString(),
     updatedAt: match.updatedAt.toISOString(),
@@ -451,18 +465,47 @@ export const updateMatch: RequestHandler = async (req, res) => {
       return;
     }
 
+    const normalizeXISignature = (
+      entries: { team: { toString(): string }; players: { toString(): string }[] }[],
+    ) =>
+      entries
+        .map((e) => `${e.team.toString()}:${e.players.map((p) => p.toString()).sort().join(",")}`)
+        .sort()
+        .join("|");
+
+    const teamsChanged =
+      data.teams !== undefined &&
+      existing.teams.map((t) => t.toString()).sort().join(",") !==
+        [...data.teams].sort().join(",");
+
+    const playingXIChanged =
+      data.playingXI !== undefined &&
+      normalizeXISignature(existing.playingXI) !== normalizeXISignature(data.playingXI);
+
+    // Completed matches are permanently locked and cannot be reopened or made live again
+    if (existing.status === "completed") {
+      if (data.status !== undefined && data.status !== "completed") {
+        res.status(409).json({
+          error: "Completed matches cannot be reopened or changed back to live. Create a new match instead.",
+        });
+        return;
+      }
+      if (teamsChanged || (data.format !== undefined && data.format !== existing.format) || playingXIChanged) {
+        res.status(409).json({
+          error: "Completed match teams, format, and Playing XI cannot be modified.",
+        });
+        return;
+      }
+    }
+
     const scoringStarted = Boolean(await Innings.exists({ matchId: id }));
 
     if (scoringStarted) {
-      if (data.teams !== undefined) {
-        const existingTeams = existing.teams.map((t) => t.toString()).sort().join(",");
-        const requestedTeams = [...data.teams].sort().join(",");
-        if (existingTeams !== requestedTeams) {
-          res.status(409).json({
-            error: "Cannot change match teams after scoring has started.",
-          });
-          return;
-        }
+      if (teamsChanged) {
+        res.status(409).json({
+          error: "Cannot change match teams after scoring has started.",
+        });
+        return;
       }
       if (data.format !== undefined && data.format !== existing.format) {
         res.status(409).json({
@@ -470,7 +513,7 @@ export const updateMatch: RequestHandler = async (req, res) => {
         });
         return;
       }
-      if (data.playingXI !== undefined) {
+      if (playingXIChanged) {
         res.status(409).json({
           error: "Cannot replace Playing XI after scoring has started.",
         });
