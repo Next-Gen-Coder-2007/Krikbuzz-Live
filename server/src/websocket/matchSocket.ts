@@ -25,8 +25,9 @@ interface MatchClient {
 const rooms = new Map<string, Set<MatchClient>>();
 const matchCycles = new Map<string, string>();
 const ipConnections = new Map<string, number>();
-const MAX_REPLAY_BALLS = 200;
-const MAX_SYNC_BUFFER = 200;
+const MAX_REPLAY_BALLS = 2000;
+const REPLAY_CHUNK_SIZE = 100;
+const MAX_SYNC_BUFFER = 500;
 const MAX_WS_PAYLOAD_BYTES = 4096;
 const MAX_CONNECTIONS_PER_IP = 20;
 const MAX_TOTAL_CONNECTIONS = 1000;
@@ -129,6 +130,7 @@ export function broadcastBallRecorded(
       type: "ball",
       matchId,
       ...(cycleId ? { cycleId } : {}),
+      seq: ball.sequence,
       sequence: ball.sequence,
       ball,
       innings,
@@ -324,47 +326,58 @@ export function attachMatchWebSocket(
 
       let lastSentSequence = since ?? latestSequence;
 
-      // Step 4: Send missed events in ascending sequence order using type: "ball" contract
+      // Step 4: Send ALL missed events in ascending sequence order using chunked replay
       if (since !== null && since < latestSequence) {
-        const missedBalls = await Ball.find({
-          matchId: matchObjectId,
-          sequence: { $gt: since },
-        })
-          .sort({ sequence: 1 })
-          .limit(MAX_REPLAY_BALLS + 1)
-          .populate("striker", "displayName fullName role")
-          .populate("nonStriker", "displayName fullName role")
-          .populate("bowler", "displayName fullName role")
-          .populate("wicket.playerOut", "displayName fullName")
-          .populate("wicket.fielder", "displayName fullName");
+        let cursorSeq = since;
+        let totalReplayed = 0;
 
-        if (ws.readyState !== WebSocket.OPEN) return;
+        while (true) {
+          const chunk = await Ball.find({
+            matchId: matchObjectId,
+            sequence: { $gt: cursorSeq },
+          })
+            .sort({ sequence: 1 })
+            .limit(REPLAY_CHUNK_SIZE)
+            .populate("striker", "displayName fullName role")
+            .populate("nonStriker", "displayName fullName role")
+            .populate("bowler", "displayName fullName role")
+            .populate("wicket.playerOut", "displayName fullName")
+            .populate("wicket.fielder", "displayName fullName");
 
-        if (missedBalls.length > MAX_REPLAY_BALLS) {
-          client.buffer = [];
-          client.state = "live";
-          safeSend(ws, {
-            type: "resync_required",
-            matchId,
-            ...(cycleId ? { cycleId } : {}),
-            latestSequence,
-            reason: "replay_window_exceeded",
-          });
-          return;
-        }
+          if (ws.readyState !== WebSocket.OPEN) return;
+          if (chunk.length === 0) break;
 
-        for (const ball of missedBalls) {
-          safeSend(ws, {
-            type: "ball",
-            replayed: true,
-            matchId,
-            ...(cycleId ? { cycleId } : {}),
-            sequence: ball.sequence,
-            ball: formatBall(ball),
-          });
-          if (ball.sequence > lastSentSequence) {
-            lastSentSequence = ball.sequence;
+          if (totalReplayed + chunk.length > MAX_REPLAY_BALLS) {
+            client.buffer = [];
+            client.state = "live";
+            safeSend(ws, {
+              type: "resync_required",
+              matchId,
+              ...(cycleId ? { cycleId } : {}),
+              latestSequence,
+              reason: "replay_window_exceeded",
+            });
+            return;
           }
+
+          for (const ball of chunk) {
+            safeSend(ws, {
+              type: "ball",
+              replayed: true,
+              matchId,
+              ...(cycleId ? { cycleId } : {}),
+              seq: ball.sequence,
+              sequence: ball.sequence,
+              ball: formatBall(ball),
+            });
+            cursorSeq = ball.sequence;
+            if (ball.sequence > lastSentSequence) {
+              lastSentSequence = ball.sequence;
+            }
+            totalReplayed += 1;
+          }
+
+          if (chunk.length < REPLAY_CHUNK_SIZE) break;
         }
       }
 

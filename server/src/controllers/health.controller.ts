@@ -5,11 +5,7 @@ import { getGeminiMetrics } from "../services/gemini.service.js";
 import { getWebSocketStats } from "../websocket/matchSocket.js";
 
 export const getHealth: RequestHandler = (_req, res) => {
-  res.status(200).json({
-    status: "ok",
-    uptimeSeconds: Math.round(process.uptime()),
-    timestamp: new Date().toISOString(),
-  });
+  res.status(200).json({ status: "ok" });
 };
 
 export const getReadiness: RequestHandler = (_req, res) => {

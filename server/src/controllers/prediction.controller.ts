@@ -9,15 +9,30 @@ import {
 } from "../services/prediction.service.js";
 import { ScoringRuleError } from "../services/scoring.engine.js";
 
-const submitPredictionSchema = z.object({
-  inningsNumber: z.number().int().min(1).max(4),
-  over: z.number().int().min(0),
-  bucket: z.enum(PREDICTION_BUCKETS),
-});
+const submitPredictionSchema = z
+  .object({
+    innings: z.number().int().min(1).max(4).optional(),
+    inningsNumber: z.number().int().min(1).max(4).optional(),
+    over: z.number().int().min(0),
+    bucket: z.enum(PREDICTION_BUCKETS),
+  })
+  .refine((d) => d.innings !== undefined || d.inningsNumber !== undefined, {
+    message: "innings (or inningsNumber) is required.",
+  })
+  .transform((d) => ({
+    inningsNumber: (d.innings ?? d.inningsNumber)!,
+    over: d.over,
+    bucket: d.bucket,
+  }));
 
-const getPredictionsQuerySchema = z.object({
-  inningsNumber: z.coerce.number().int().min(1).max(4).optional(),
-});
+const getPredictionsQuerySchema = z
+  .object({
+    innings: z.coerce.number().int().min(1).max(4).optional(),
+    inningsNumber: z.coerce.number().int().min(1).max(4).optional(),
+  })
+  .transform((d) => ({
+    inningsNumber: d.innings ?? d.inningsNumber,
+  }));
 
 const leaderboardQuerySchema = z.object({
   matchId: z.string().trim().min(1).optional(),
@@ -103,8 +118,13 @@ export const getPredictionLeaderboard: RequestHandler = async (req, res) => {
   }
 
   try {
-    const resolvedMatchId = parsed.data.matchId
-      ? await resolveMatchIdOrDemo(parsed.data.matchId)
+    const paramMatchId =
+      typeof req.params.matchId === "string" && req.params.matchId.trim()
+        ? req.params.matchId.trim()
+        : undefined;
+    const rawMatchId = paramMatchId ?? parsed.data.matchId;
+    const resolvedMatchId = rawMatchId
+      ? await resolveMatchIdOrDemo(rawMatchId)
       : undefined;
     const data = await getLeaderboard(resolvedMatchId, parsed.data.limit);
     res.status(200).json(data);

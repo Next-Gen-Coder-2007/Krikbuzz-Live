@@ -56,18 +56,35 @@ const updateStatusSchema = z.object({
   flaggedReason: z.string().trim().max(200).nullable().optional(),
 });
 
-const createMessageSchema = z.object({
-  matchId: z.string().trim().optional(),
-  message: z.string().trim().min(1, "Message cannot be empty.").max(400),
-});
+const createMessageSchema = z
+  .object({
+    matchId: z.string().trim().optional(),
+    message: z.string().trim().min(1).max(400).optional(),
+    text: z.string().trim().min(1).max(400).optional(),
+  })
+  .refine((d) => Boolean(d.message || d.text), {
+    message: "Message text cannot be empty.",
+  })
+  .transform((d) => ({
+    matchId: d.matchId,
+    message: (d.text ?? d.message)!,
+  }));
 
 const matchChatListQuerySchema = z.object({
   limit: z.coerce.number().int().min(1).max(100).optional().default(50),
 });
 
-const matchChatPostSchema = z.object({
-  message: z.string().trim().min(1, "Message cannot be empty.").max(400),
-});
+const matchChatPostSchema = z
+  .object({
+    message: z.string().trim().min(1).max(400).optional(),
+    text: z.string().trim().min(1).max(400).optional(),
+  })
+  .refine((d) => Boolean(d.message || d.text), {
+    message: "Message text cannot be empty.",
+  })
+  .transform((d) => ({
+    message: (d.text ?? d.message)!,
+  }));
 
 async function handleModeratedChatPost(
   res: Parameters<RequestHandler>[1],

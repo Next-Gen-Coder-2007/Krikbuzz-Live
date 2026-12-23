@@ -397,6 +397,54 @@ const ASK_MATCH_INSTRUCTION = [
   "- Respond strictly as JSON: { \"answer\": string }.",
 ].join("\n");
 
+export function extractAllowedNumbers(value: unknown, out = new Set<number>()): Set<number> {
+  if (typeof value === "number" && Number.isFinite(value)) {
+    out.add(value);
+    out.add(Number(value.toFixed(2)));
+    out.add(Number(value.toFixed(1)));
+  } else if (typeof value === "string") {
+    const matches = value.match(/\d+(?:\.\d+)?/g);
+    if (matches) {
+      for (const m of matches) {
+        const n = Number(m);
+        if (Number.isFinite(n)) out.add(n);
+      }
+    }
+  } else if (Array.isArray(value)) {
+    for (const item of value) extractAllowedNumbers(item, out);
+  } else if (value !== null && typeof value === "object") {
+    for (const v of Object.values(value)) extractAllowedNumbers(v, out);
+  }
+  return out;
+}
+
+/**
+ * Rejects any Gemini Ask-the-Match answer containing numerical claims
+ * not grounded in the verified match facts JSON.
+ */
+export function validateAnswerNumbers(
+  answer: string,
+  facts: Record<string, unknown>,
+): boolean {
+  const allowed = extractAllowedNumbers(facts);
+  const claimed = answer.match(/\d+(?:\.\d+)?/g);
+  if (!claimed) return true;
+
+  for (const token of claimed) {
+    const num = Number(token);
+    if (!Number.isFinite(num)) continue;
+    let supported = false;
+    for (const ok of allowed) {
+      if (Math.abs(num - ok) < 0.015) {
+        supported = true;
+        break;
+      }
+    }
+    if (!supported) return false;
+  }
+  return true;
+}
+
 export async function answerWithVerifiedFactsGemini(
   question: string,
   facts: Record<string, unknown>,
@@ -450,8 +498,15 @@ export async function answerWithVerifiedFactsGemini(
       throw new Error("Invalid ask-match response schema.");
     }
 
+    const candidate = parsed.answer.trim().slice(0, 400);
+    if (!validateAnswerNumbers(candidate, facts)) {
+      metrics.validationRejections += 1;
+      console.warn("Gemini ask-match rejected: unsupported numerical claim.");
+      return { answer: fallbackAnswer, generatedBy: "fallback" };
+    }
+
     return {
-      answer: parsed.answer.trim().slice(0, 400),
+      answer: candidate,
       generatedBy: "gemini",
     };
   } catch (err) {
@@ -460,5 +515,105 @@ export async function answerWithVerifiedFactsGemini(
       err instanceof Error ? err.message : "Unknown error",
     );
     return { answer: fallbackAnswer, generatedBy: "fallback" };
+  }
+}
+
+const INNINGS_SUMMARY_INSTRUCTION = [
+  "You are a broadcast cricket analyst writing a concise innings summary for Krikbuzz Live.",
+  "Use ONLY the verified JSON innings facts provided.",
+  "Return strictly as JSON: { \"summary\": string, \"highlights\": [string, string, string] }.",
+  "RULES:",
+  "- 'summary': 1-2 crisp sentences covering the score, overs, run rate, and pacing.",
+  "- 'highlights': EXACTLY 3 short bullet strings (max 110 chars each) highlighting top batter, best bowler, and key scoring/extras/wicket fact.",
+  "- NEVER invent numbers, player names, records, or events not in the JSON.",
+].join("\n");
+
+export async function generateInningsSummaryWithGemini(
+  facts: Record<string, unknown>,
+  fallback: { summary: string; highlights: [string, string, string] },
+): Promise<{
+  summary: string;
+  highlights: [string, string, string];
+  generatedBy: "gemini" | "fallback";
+}> {
+  const config = getGeminiConfig();
+  if (!config.apiKey || !isGeminiConfigured()) {
+    return { ...fallback, generatedBy: "fallback" };
+  }
+
+  const client = getClient(config.apiKey);
+  const timeoutMs = Math.min(config.timeoutMs, 12000);
+
+  try {
+    const timeoutPromise = new Promise<never>((_resolve, reject) => {
+      const timer = setTimeout(() => {
+        reject(new Error(`Gemini innings summary timed out after ${timeoutMs}ms.`));
+      }, timeoutMs);
+      timer.unref?.();
+    });
+
+    const response = await Promise.race([
+      client.models.generateContent({
+        model: config.model,
+        contents: JSON.stringify(facts),
+        config: {
+          systemInstruction: INNINGS_SUMMARY_INSTRUCTION,
+          responseMimeType: "application/json",
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              summary: { type: Type.STRING },
+              highlights: {
+                type: Type.ARRAY,
+                items: { type: Type.STRING },
+              },
+            },
+            required: ["summary", "highlights"],
+          },
+          temperature: 0.35,
+          maxOutputTokens: 260,
+        },
+      }),
+      timeoutPromise,
+    ]);
+
+    const rawText = response.text?.trim();
+    if (!rawText) throw new Error("Empty innings summary response.");
+
+    const parsed = JSON.parse(rawText) as { summary?: unknown; highlights?: unknown };
+    if (
+      typeof parsed.summary !== "string" ||
+      !parsed.summary.trim() ||
+      !Array.isArray(parsed.highlights) ||
+      parsed.highlights.length !== 3 ||
+      !parsed.highlights.every((h) => typeof h === "string" && h.trim().length > 0)
+    ) {
+      throw new Error("Invalid innings summary schema.");
+    }
+
+    const summary = parsed.summary.trim().slice(0, 360);
+    const highlights = (parsed.highlights as string[]).map((h) => h.trim().slice(0, 140)) as [
+      string,
+      string,
+      string,
+    ];
+
+    // Programmatically guard every numerical claim against verified facts
+    if (
+      !validateAnswerNumbers(summary, facts) ||
+      highlights.some((h) => !validateAnswerNumbers(h, facts))
+    ) {
+      metrics.validationRejections += 1;
+      console.warn("Gemini innings summary rejected: unsupported numerical claim.");
+      return { ...fallback, generatedBy: "fallback" };
+    }
+
+    return { summary, highlights, generatedBy: "gemini" };
+  } catch (err) {
+    console.warn(
+      "Gemini innings summary fallback:",
+      err instanceof Error ? err.message : "Unknown error",
+    );
+    return { ...fallback, generatedBy: "fallback" };
   }
 }

@@ -37,10 +37,14 @@ export const startSimulator: RequestHandler = async (req, res) => {
   }
 
   try {
+    const paramMatchId =
+      typeof req.params.matchId === "string" && req.params.matchId.trim()
+        ? req.params.matchId.trim()
+        : undefined;
     const status = await startDemoSimulator(
       userId,
       parsed.data.intervalMs,
-      parsed.data.matchId,
+      paramMatchId ?? parsed.data.matchId,
     );
     res.status(200).json(status);
   } catch (err) {

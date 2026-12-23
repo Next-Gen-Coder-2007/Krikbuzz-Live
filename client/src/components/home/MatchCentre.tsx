@@ -1,6 +1,8 @@
 import { useState } from "react";
+import { Link } from "react-router-dom";
 import { motion, AnimatePresence } from "framer-motion";
 import {
+  ArrowRight,
   Radio,
   Target,
   MessageSquare,
@@ -64,12 +66,23 @@ export default function MatchCentre() {
             <div className="inline-flex items-center gap-2 rounded-full bg-[#EFF6FF] border border-[#BFDBFE] px-3 py-1 mb-3">
               <span className="h-2 w-2 rounded-full bg-[#3B82F6]" />
               <span className="text-[11px] font-bold uppercase tracking-[0.14em] text-[#1D4ED8]">
-                Interactive Demo · Live Match State
+                Product Preview (Sample Data)
               </span>
             </div>
             <h2 className="text-3xl sm:text-4xl md:text-5xl font-extrabold tracking-[-0.03em] leading-tight text-[#111827]">
               Inside the Match Centre.
             </h2>
+            <p className="mt-2 text-sm text-[#64748B]">
+              Illustrative preview below —{" "}
+              <Link
+                to="/dashboard"
+                className="inline-flex items-center gap-1 font-bold text-[#2563EB] hover:underline"
+              >
+                Open the live fan Match Centre
+                <ArrowRight className="h-3.5 w-3.5" />
+              </Link>
+              {" "}for real-time scores, AI commentary, predictions, chat, and Ask the Match.
+            </p>
           </div>
 
           <div

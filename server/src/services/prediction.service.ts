@@ -51,70 +51,102 @@ export async function submitPrediction(
   const matchObjectId = new mongoose.Types.ObjectId(matchId);
   const userObjectId = new mongoose.Types.ObjectId(userId);
 
-  const [match, innings] = await Promise.all([
-    Match.findById(matchObjectId).select("status format").lean(),
-    Innings.findOne({ matchId: matchObjectId, inningsNumber: input.inningsNumber })
-      .select("status legalBalls maxOvers")
-      .lean(),
-  ]);
-
-  if (!match) {
-    throw new ScoringRuleError("Match not found.", 404);
-  }
-  if (match.status === "completed") {
-    throw new ScoringRuleError("Predictions are closed for completed matches.", 409);
-  }
-  if (!innings) {
-    throw new ScoringRuleError(`Innings ${input.inningsNumber} has not started yet.`, 400);
-  }
-  if (innings.status !== "in_progress") {
-    throw new ScoringRuleError(`Innings ${input.inningsNumber} is already completed.`, 409);
-  }
-  if (innings.maxOvers !== null && input.over >= innings.maxOvers) {
-    throw new ScoringRuleError(
-      `Over ${input.over + 1} exceeds the maximum ${innings.maxOvers} overs.`,
-      400,
-    );
-  }
-
-  // Predictions lock the moment ANY delivery (legal or extra) is recorded in that over
-  const overStarted = await Ball.exists({
-    matchId: matchObjectId,
-    inningsNumber: input.inningsNumber,
-    over: input.over,
-  });
-  if (overStarted) {
-    throw new ScoringRuleError(
-      `Predictions for Over ${input.over + 1} are locked because the over has already started.`,
-      409,
-    );
-  }
-
+  const session = await mongoose.startSession();
   try {
-    const created = await Prediction.create({
-      userId: userObjectId,
-      matchId: matchObjectId,
-      inningsNumber: input.inningsNumber,
-      over: input.over,
-      bucket: input.bucket,
-      status: "open",
-      points: 0,
+    let payload: {
+      prediction: {
+        id: string;
+        matchId: string;
+        inningsNumber: number;
+        over: number;
+        bucket: string;
+        actualRuns: number | null;
+        actualBucket: string | null;
+        points: number;
+        status: string;
+        createdAt: string;
+      };
+    } | null = null;
+
+    await session.withTransaction(async () => {
+      // Sequential reads inside a single transaction close the over-start TOCTOU race
+      const match = await Match.findById(matchObjectId)
+        .select("status format")
+        .session(session)
+        .lean();
+      if (!match) {
+        throw new ScoringRuleError("Match not found.", 404);
+      }
+      if (match.status === "completed") {
+        throw new ScoringRuleError("Predictions are closed for completed matches.", 409);
+      }
+
+      const innings = await Innings.findOne({
+        matchId: matchObjectId,
+        inningsNumber: input.inningsNumber,
+      })
+        .select("status legalBalls maxOvers")
+        .session(session)
+        .lean();
+
+      if (!innings) {
+        throw new ScoringRuleError(`Innings ${input.inningsNumber} has not started yet.`, 400);
+      }
+      if (innings.status !== "in_progress") {
+        throw new ScoringRuleError(`Innings ${input.inningsNumber} is already completed.`, 409);
+      }
+      if (innings.maxOvers !== null && input.over >= innings.maxOvers) {
+        throw new ScoringRuleError(
+          `Over ${input.over + 1} exceeds the maximum ${innings.maxOvers} overs.`,
+          400,
+        );
+      }
+
+      // Predictions lock atomically the moment ANY delivery is recorded in that over
+      const overStarted = await Ball.exists({
+        matchId: matchObjectId,
+        inningsNumber: input.inningsNumber,
+        over: input.over,
+      }).session(session);
+      if (overStarted) {
+        throw new ScoringRuleError(
+          `Predictions for Over ${input.over + 1} are locked because the over has already started.`,
+          409,
+        );
+      }
+
+      const [created] = await Prediction.create(
+        [
+          {
+            userId: userObjectId,
+            matchId: matchObjectId,
+            inningsNumber: input.inningsNumber,
+            over: input.over,
+            bucket: input.bucket,
+            status: "open",
+            points: 0,
+          },
+        ],
+        { session },
+      );
+
+      payload = {
+        prediction: {
+          id: created!._id.toString(),
+          matchId: created!.matchId.toString(),
+          inningsNumber: created!.inningsNumber,
+          over: created!.over,
+          bucket: created!.bucket,
+          actualRuns: created!.actualRuns ?? null,
+          actualBucket: created!.actualBucket ?? null,
+          points: created!.points,
+          status: created!.status,
+          createdAt: created!.createdAt.toISOString(),
+        },
+      };
     });
 
-    return {
-      prediction: {
-        id: created._id.toString(),
-        matchId: created.matchId.toString(),
-        inningsNumber: created.inningsNumber,
-        over: created.over,
-        bucket: created.bucket,
-        actualRuns: created.actualRuns,
-        actualBucket: created.actualBucket,
-        points: created.points,
-        status: created.status,
-        createdAt: created.createdAt.toISOString(),
-      },
-    };
+    return payload!;
   } catch (err: unknown) {
     const code = (err as { code?: number })?.code;
     if (code === 11000) {
@@ -124,6 +156,8 @@ export async function submitPrediction(
       );
     }
     throw err;
+  } finally {
+    await session.endSession();
   }
 }
 

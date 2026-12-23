@@ -1,6 +1,9 @@
 import mongoose from "mongoose";
 import { Ball } from "../models/ball.model.js";
-import { answerWithVerifiedFactsGemini } from "./gemini.service.js";
+import {
+  answerWithVerifiedFactsGemini,
+  generateInningsSummaryWithGemini,
+} from "./gemini.service.js";
 import { ScoringRuleError } from "./scoring.engine.js";
 import { buildScorecard } from "./scoring.service.js";
 
@@ -234,5 +237,92 @@ export async function askMatchQuestion(matchId: string, question: string) {
     answer: response.answer,
     facts,
     generatedBy: response.generatedBy,
+  };
+}
+
+export async function getInningsSummary(matchId: string, inningsNumber: number) {
+  if (!mongoose.Types.ObjectId.isValid(matchId)) {
+    throw new ScoringRuleError("Invalid match ID.", 400);
+  }
+
+  const scorecard = await buildScorecard(matchId);
+  const inn = scorecard.innings.find((i) => i.inningsNumber === inningsNumber);
+  if (!inn) {
+    throw new ScoringRuleError(`Innings ${inningsNumber} not found.`, 404);
+  }
+
+  const teamName =
+    typeof inn.battingTeam === "object" && inn.battingTeam !== null && "name" in inn.battingTeam
+      ? String((inn.battingTeam as { name: string }).name)
+      : "Batting side";
+
+  const topBatter =
+    inn.batting.length > 0
+      ? [...inn.batting].sort((a, b) => b.runs - a.runs || a.balls - b.balls)[0]!
+      : null;
+  const bestBowler =
+    inn.bowling.length > 0
+      ? [...inn.bowling].sort((a, b) => b.wickets - a.wickets || a.runs - b.runs)[0]!
+      : null;
+
+  const totalFours = inn.batting.reduce((s, b) => s + b.fours, 0);
+  const totalSixes = inn.batting.reduce((s, b) => s + b.sixes, 0);
+
+  const facts: Record<string, unknown> = {
+    inningsNumber: inn.inningsNumber,
+    battingTeam: teamName,
+    status: inn.status,
+    score: `${inn.totalRuns}/${inn.wickets}`,
+    overs: inn.overs,
+    runRate: inn.runRate,
+    target: inn.target,
+    extrasTotal: inn.extras.total,
+    fours: totalFours,
+    sixes: totalSixes,
+    topBatter: topBatter
+      ? {
+          name: topBatter.name,
+          runs: topBatter.runs,
+          balls: topBatter.balls,
+          fours: topBatter.fours,
+          sixes: topBatter.sixes,
+        }
+      : null,
+    bestBowler: bestBowler
+      ? {
+          name: bestBowler.name,
+          wickets: bestBowler.wickets,
+          runs: bestBowler.runs,
+          overs: bestBowler.overs,
+        }
+      : null,
+  };
+
+  const fallbackSummary = `${teamName} ${inn.status === "completed" ? "finished" : "are"} at ${inn.totalRuns}/${inn.wickets} in ${inn.overs} overs (run rate ${inn.runRate.toFixed(2)}).`;
+
+  const fallbackHighlights: [string, string, string] = [
+    topBatter
+      ? `${topBatter.name} led the batting with ${topBatter.runs} runs off ${topBatter.balls} balls (${topBatter.fours} fours, ${topBatter.sixes} sixes).`
+      : `Team total stands at ${inn.totalRuns} runs across ${inn.overs} overs.`,
+    bestBowler
+      ? `${bestBowler.name} topped the bowling figures with ${bestBowler.wickets}/${bestBowler.runs} in ${bestBowler.overs} overs.`
+      : `${inn.wickets} wicket${inn.wickets === 1 ? "" : "s"} recorded so far in the innings.`,
+    `Boundary count: ${totalFours} fours and ${totalSixes} sixes, with ${inn.extras.total} extras conceded.`,
+  ];
+
+  const ai = await generateInningsSummaryWithGemini(facts, {
+    summary: fallbackSummary,
+    highlights: fallbackHighlights,
+  });
+
+  return {
+    matchId,
+    inningsNumber,
+    battingTeam: teamName,
+    status: inn.status,
+    summary: ai.summary,
+    highlights: ai.highlights,
+    facts,
+    generatedBy: ai.generatedBy,
   };
 }

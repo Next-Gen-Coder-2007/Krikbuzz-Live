@@ -57,6 +57,7 @@ export const signup: RequestHandler = async (req, res) => {
     const token = signAccessToken(user._id.toString(), user.role);
     setAuthCookie(res, token);
     res.status(201).json({
+      token,
       user: formatUser(user),
     });
   } catch (err) {
@@ -96,6 +97,7 @@ export const login: RequestHandler = async (req, res) => {
     const token = signAccessToken(user._id.toString(), user.role);
     setAuthCookie(res, token);
     res.status(200).json({
+      token,
       user: formatUser(user),
     });
   } catch (err) {

@@ -623,21 +623,6 @@ export async function startDemoSimulator(
   return getDemoSimulatorStatus();
 }
 
-export async function startDemoSimulatorOnBoot(): Promise<void> {
-  if (state.running && state.timer) return;
-  try {
-    const adminId = await resolveAdminUserId();
-    const status = await startDemoSimulator(adminId, DEFAULT_INTERVAL_MS);
-    console.log(
-      `Demo simulator started automatically (matchId=${status.matchId}, interval=${status.intervalMs}ms)`,
-    );
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : "Unknown error";
-    state.lastError = msg;
-    console.warn(`Demo simulator auto-start skipped: ${msg}`);
-  }
-}
-
 export function stopDemoSimulator() {
   if (state.timer) {
     clearInterval(state.timer);

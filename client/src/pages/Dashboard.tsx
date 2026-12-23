@@ -17,6 +17,7 @@ import { api, getApiErrorMessage } from "../api/client.ts";
 import Loader from "../components/Loader.tsx";
 import AskMatchPanel from "../components/admin/live/AskMatchPanel.tsx";
 import CommentaryPanel from "../components/admin/live/CommentaryPanel.tsx";
+import InningsSummaryCard from "../components/admin/live/InningsSummaryCard.tsx";
 import LiveChatPanel from "../components/admin/live/LiveChatPanel.tsx";
 import PredictionPanel from "../components/admin/live/PredictionPanel.tsx";
 import ScorecardPanel from "../components/admin/live/ScorecardPanel.tsx";
@@ -962,6 +963,12 @@ export default function Dashboard() {
                   <AskMatchPanel matchId={selectedMatch.id} />
                 ) : (
                   <div className="space-y-6">
+                    {currentInnings && (
+                      <InningsSummaryCard
+                        matchId={selectedMatch.id}
+                        inningsNumber={currentInnings.inningsNumber}
+                      />
+                    )}
                     <ScorecardPanel
                       recentBalls={filteredRecentBalls}
                       scorecardInnings={currentScorecardInnings}

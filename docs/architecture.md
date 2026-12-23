@@ -1,133 +1,84 @@
 # Krikbuzz Live — Architecture
 
-This document describes the current system architecture of **Krikbuzz Live** (`client/` + `server/` + MongoDB & GridFS).
+This document describes the current production architecture of **Krikbuzz Live** (`client/` + `server/` + MongoDB Atlas & GridFS + Native WebSocket `ws` + Google Gemini AI).
 
 ## 1. High-Level System Architecture
 
 ```mermaid
 flowchart LR
     Browser["Web Browser (React 19 + Vite + TypeScript)"]
-    Client["Client UI (Tailwind CSS v4, Router, Framer Motion)"]
-    Axios["Axios API Client (withCredentials: true)"]
+    Client["Fan Match Centre & Admin Dashboard"]
+    Axios["Axios API Client (JWT Cookie / Bearer)"]
+    WSClient["Native WebSocket Client (useMatchWebSocket)"]
 
     subgraph Server["Backend Server (Express 5 + TypeScript ESM)"]
-        Security["Helmet (CORP cross-origin) + CORS + Cookie Parser"]
-        AuthMW["Auth Middleware (JWT HttpOnly Cookie + DB Role Check)"]
+        Security["Helmet + CORS + Rate Limiter + Sanitizer"]
+        AuthMW["Auth Middleware (JWT + Live DB Role Check)"]
         Routes["REST Routes (/api/*)"]
-        Controllers["Controllers (Zod Runtime Validation)"]
-        Multer["Multer Memory Storage (2 MB limit)"]
+        WS["Native WebSocket Server (ws) /ws?matchId=:id&since=:seq"]
+        Engine["Cricket Scoring Engine & Demo Simulator (auto-starts on boot)"]
+        Gemini["Google Gemini AI (@google/genai)"]
+        Queue["Async Commentary Queue (bounded concurrency)"]
     end
 
-    subgraph Mongo["MongoDB (Mongoose 9)"]
-        Collections["Collections: users, teams, players"]
-        GridFS["GridFS Bucket: images (files + chunks)"]
+    subgraph Mongo["MongoDB Atlas (Mongoose 9)"]
+        Collections["users, teams, players, matches, innings, balls, commentaries, predictions, chatmessages, appsettings"]
+        GridFS["GridFS Bucket: images"]
     end
 
-    Browser --> Client --> Axios
-    Axios -->|"HTTP/JSON + Multipart + Cookies"| Security
-    Security --> Routes
-    Routes --> AuthMW --> Controllers
-    Routes -->|"POST /api/uploads"| Multer --> Controllers
-    Controllers --> Collections
-    Controllers --> GridFS
+    Browser --> Client
+    Client --> Axios --> Security --> Routes --> AuthMW --> Collections
+    Routes --> Engine --> Collections
+    Engine --> WS
+    Engine --> Queue --> Gemini
+    Queue --> Collections
+    Queue --> WS
+    Routes --> Gemini
+    WSClient <-->|"Synchronized Replay + Live Events"| WS
     Browser -->|"GET /api/uploads/:id"| GridFS
 ```
 
-## 2. Request & Auth Flow
+## 2. Core Real-Time & AI Flows
 
-All admin endpoints verify both the signed JWT cookie **and** the user's live role in MongoDB so role changes take effect immediately.
+### A. Native WebSocket Synchronization Protocol (`ws`)
+- Endpoint: `ws://<host>/ws?matchId=<ObjectId|demo>&since=<lastSequence>`
+- On connect, each socket enters **`synchronizing`** state and **buffers live broadcasts** while replaying missed deliveries in **100-ball chunks** (up to `2000` balls, strictly ascending `seq`/`sequence` with `type: "ball"` and `replayed: true`).
+- Sends `snapshot`, flushes buffered live events strictly after `lastSentSequence` (deduplicated & sorted), and transitions to **`live`** mode.
+- Read-only public stream (`maxPayload: 4096`, `20`/IP, `1000` global, production `Origin` check, `30s` heartbeat).
 
-```mermaid
-sequenceDiagram
-    participant U as Admin Browser
-    participant API as Express API
-    participant MW as requireAuth / requireAdmin
-    participant DB as MongoDB
+### B. Always-Live Demo Simulator
+- Starts automatically after MongoDB connects on server boot (`startDemoSimulatorOnBoot()`).
+- Simulates realistic 2-innings T20 matches (`>= 2s` interval), phase-aware scoring, bowler quotas, and Gemini AI commentary.
+- Preserves completed matches permanently in MongoDB and automatically rolls into a fresh demo match forever.
+- Clean reproducible seeding: `npm run seed` (`server/src/scripts/seedDemo.ts`).
 
-    U->>API: POST /api/auth/login (email, password)
-    API->>DB: Find user & verify bcrypt hash
-    DB-->>API: User record
-    API-->>U: 200 OK + Set-Cookie (HttpOnly JWT)
+### C. Over Predictions & Leaderboard
+- Model enforces unique `{ userId, matchId, inningsNumber, over }`.
+- Submission checks over start & inserts inside a **MongoDB transaction** to eliminate TOCTOU races.
+- Predictions lock atomically on the first delivery of an over and score from **all** stored `Ball` records (including wides/no-balls) once `overCompleted === true`: Exact = `10 pts`, Adjacent = `3 pts`, Miss = `0 pts`.
 
-    U->>API: GET /api/teams (Cookie attached)
-    API->>MW: Verify JWT signature & expiry
-    MW->>DB: User.findById(sub).select("role")
-    DB-->>MW: role = "admin"
-    MW->>API: Attach res.locals.user & continue
-    API->>DB: Query Team collection
-    DB-->>API: Teams list
-    API-->>U: 200 OK { teams }
-```
+### D. Moderated Live Fan Chat
+- `POST /api/matches/:matchId/chat` (supports `{ text }` and `{ message }`, plus `demo` alias).
+- Enforces **5 messages per 10 seconds** per user & per match (`429`).
+- Moderates with Gemini (+ deterministic fallback) **before publishing**:
+  - Abusive → stored `hidden` for admin review, **never broadcast**, HTTP `422`.
+  - Allowed → stored `visible`, broadcast over WebSocket (`type: "chat_message"`), HTTP `201`.
 
-## 3. GridFS Image Upload Flow
+### E. Grounded "Ask the Match" AI Q&A
+- `POST /api/matches/:matchId/ask` computes verified facts from MongoDB scorecard & ball records first.
+- Gemini converts verified facts into a natural answer.
+- `validateAnswerNumbers()` programmatically extracts numerical claims and rejects unsupported numbers, falling back to the deterministic backend answer.
+- Unknown questions strictly return `"I cannot determine that from the available match data."`
 
-Team logos and player profile images are stored in MongoDB GridFS (not on local disk).
+## 3. REST Contract Highlights
 
-```mermaid
-sequenceDiagram
-    participant UI as ImageUpload Component
-    participant API as POST /api/uploads
-    participant GFS as GridFS Bucket ("images")
-    participant IMG as Browser <img> Tag
-
-    UI->>API: multipart/form-data (image file <= 2 MB)
-    API->>API: requireAuth + requireAdmin + MIME check
-    API->>GFS: Stream buffer to images bucket
-    GFS-->>API: fileId
-    API-->>UI: 201 Created { id, url }
-    UI->>IMG: Render <img src="/api/uploads/:id" />
-    IMG->>GFS: GET /api/uploads/:id (public stream, cached)
-    GFS-->>IMG: Image bytes + Content-Type + nosniff
-```
-
-## 4. API Route Map
-
-| Base Path | Method | Auth | Purpose |
-| :--- | :--- | :--- | :--- |
-| `/api/health` | `GET` | Public | Server health check |
-| `/api/auth` | `POST /signup`, `POST /login`, `POST /logout` | Public | Account auth & HttpOnly cookie session |
-| `/api/auth` | `GET /me` | `requireAuth` | Fetch current authenticated user |
-| `/api/admin` | `GET /` | `requireAuth`, `requireAdmin` | Verify live admin access |
-| `/api/teams` | `GET /`, `GET /:id`, `POST /`, `PATCH /:id`, `DELETE /:id` | `requireAuth`, `requireAdmin` | Teams CRUD with search & filters |
-| `/api/players` | `GET /`, `GET /:id`, `POST /`, `PATCH /:id`, `DELETE /:id` | `requireAuth`, `requireAdmin` | Players CRUD with role/style validation |
-| `/api/uploads` | `GET /:id` | Public | Stream image from GridFS |
-| `/api/uploads` | `POST /`, `DELETE /:id` | `requireAuth`, `requireAdmin` | Upload/delete PNG, JPEG, WebP, GIF (≤ 2 MB) |
-
-## 5. Repository Structure
-
-```text
-Krikbuzz Live/
-├── client/
-│   └── src/
-│       ├── api/client.ts                # Axios instance & error helper
-│       ├── components/
-│       │   ├── Modal.tsx                # Shared accessible flat modal
-│       │   ├── ImageUpload.tsx          # Shared GridFS uploader
-│       │   ├── Loader.tsx               # Shared loading indicator
-│       │   ├── admin/
-│       │   │   ├── AdminLayout.tsx      # Protected admin shell + header
-│       │   │   ├── AdminSidebar.tsx     # Collapsible responsive sidebar
-│       │   │   ├── adminNav.ts          # Sidebar navigation config
-│       │   │   ├── teams/               # Teams Management page & modals
-│       │   │   └── players/             # Players Management page & modals
-│       │   └── home/                    # Public landing page sections
-│       ├── context/MessageContext.tsx   # Global 5s toast notifications
-│       ├── data/countries.ts            # ISO 3-letter country list
-│       └── pages/                       # Home, Login, Register, Dashboard, Admin
-├── server/
-│   └── src/
-│       ├── controllers/                 # auth, health, team, player, upload
-│       ├── middleware/auth.middleware.ts# JWT cookie + live admin role check
-│       ├── models/                      # user, team, player (*.model.ts)
-│       ├── routes/                      # Express route definitions
-│       └── server.ts                    # Express bootstrap & MongoDB connect
-└── docs/
-    ├── architecture.md
-    └── database.md
-```
-
-## 6. Design & Architectural Choices
-
-- **Modular Monolith (`routes → controllers → models`):** Keeps standard CRUD simple without premature `services/` boilerplate.
-- **Planned Next (Live Match Engine):** When adding real-time ball-by-ball scoring, introduce `server/src/services/` (`scoring.service.ts`, `matchState.service.ts`) and Socket.IO so scoring logic is shared cleanly between REST endpoints and WebSocket events.
-- **Security Defaults:** HttpOnly cookies (`SameSite=Lax`), live DB role verification on admin routes, bcrypt password hashing (12 rounds), Zod runtime validation on all inputs, Helmet (`cross-origin` resource policy for GridFS images), escaped regex search queries, and strict image MIME/size limits.
+- `GET /api/health` → `{ "status": "ok" }`
+- `GET /api/health/ready` → DB, WebSocket, Gemini & queue readiness
+- `POST /api/auth/signup` & `POST /api/auth/login` → `{ token, user }` (+ HttpOnly cookie)
+- `GET /api/matches/:matchId/balls?since=:seq` → `{ balls: [...] }` (ascending, unpaginated, supports `demo`)
+- `POST /api/matches/:matchId/simulate` → admin-only simulation trigger
+- `GET /api/matches/:matchId/leaderboard` & `GET /api/predictions/leaderboard`
+- `GET /api/matches/:matchId/predictions` & `POST /api/matches/:matchId/predictions` (accepts `innings` or `inningsNumber`)
+- `GET /api/matches/:matchId/chat` & `POST /api/matches/:matchId/chat` (accepts `text` or `message`)
+- `POST /api/matches/:matchId/ask`
+- `GET /api/matches/:matchId/commentary`

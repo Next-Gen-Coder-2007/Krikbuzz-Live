@@ -16,4 +16,8 @@ router.post("/start", startSimulator);
 router.post("/stop", stopSimulator);
 router.post("/restart", restartSimulator);
 
+// Mounted at /api/matches for admin-only POST /api/matches/:matchId/simulate
+export const matchSimulateRouter = Router();
+matchSimulateRouter.post("/:matchId/simulate", requireAuth, requireAdmin, startSimulator);
+
 export default router;
