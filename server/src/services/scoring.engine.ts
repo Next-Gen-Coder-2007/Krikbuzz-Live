@@ -399,3 +399,141 @@ export function computeDeliveryOutcome(
     lastOverBowler: overCompleted ? state.currentBowler : null,
   };
 }
+
+export interface MatchResultTeamInfo {
+  id: string;
+  name: string;
+  shortName: string;
+}
+
+export interface MatchResultInningsSummary {
+  inningsNumber: number;
+  battingTeamId: string;
+  totalRuns: number;
+  wickets: number;
+  endReason?: string | null;
+}
+
+export interface ComputedMatchResult {
+  winnerTeamId: string | null;
+  winnerName: string | null;
+  winnerShortName: string | null;
+  margin: string;
+  summary: string;
+  isTie: boolean;
+}
+
+export function computeMatchResult(
+  format: "T20" | "ODI" | "TEST",
+  teams: MatchResultTeamInfo[],
+  inningsList: MatchResultInningsSummary[],
+): ComputedMatchResult {
+  const findTeam = (id: string) => teams.find((t) => t.id === id);
+
+  if (format !== "TEST") {
+    const first = inningsList.find((i) => i.inningsNumber === 1);
+    const second = inningsList.find((i) => i.inningsNumber === 2);
+    if (!first || !second) {
+      return {
+        winnerTeamId: null,
+        winnerName: null,
+        winnerShortName: null,
+        margin: "Incomplete",
+        summary: "Match completed without both innings.",
+        isTie: false,
+      };
+    }
+
+    const team1 = findTeam(first.battingTeamId);
+    const team2 = findTeam(second.battingTeamId);
+
+    if (second.totalRuns > first.totalRuns) {
+      const wicketsLeft = Math.max(1, 10 - second.wickets);
+      const margin = `${wicketsLeft} wicket${wicketsLeft === 1 ? "" : "s"}`;
+      const name = team2?.name ?? "Chasing Team";
+      return {
+        winnerTeamId: second.battingTeamId,
+        winnerName: name,
+        winnerShortName: team2?.shortName ?? name.slice(0, 3).toUpperCase(),
+        margin,
+        summary: `${name} won by ${margin}`,
+        isTie: false,
+      };
+    }
+
+    if (first.totalRuns > second.totalRuns) {
+      const runsDiff = first.totalRuns - second.totalRuns;
+      const margin = `${runsDiff} run${runsDiff === 1 ? "" : "s"}`;
+      const name = team1?.name ?? "Defending Team";
+      return {
+        winnerTeamId: first.battingTeamId,
+        winnerName: name,
+        winnerShortName: team1?.shortName ?? name.slice(0, 3).toUpperCase(),
+        margin,
+        summary: `${name} won by ${margin}`,
+        isTie: false,
+      };
+    }
+
+    return {
+      winnerTeamId: null,
+      winnerName: null,
+      winnerShortName: null,
+      margin: "Tie",
+      summary: "Match tied",
+      isTie: true,
+    };
+  }
+
+  // TEST format: compare cumulative runs across innings
+  const [teamA, teamB] = teams;
+  if (!teamA || !teamB) {
+    return {
+      winnerTeamId: null,
+      winnerName: null,
+      winnerShortName: null,
+      margin: "Draw",
+      summary: "Match ended in a draw",
+      isTie: true,
+    };
+  }
+  const runsA = inningsList
+    .filter((i) => i.battingTeamId === teamA.id)
+    .reduce((sum, i) => sum + i.totalRuns, 0);
+  const runsB = inningsList
+    .filter((i) => i.battingTeamId === teamB.id)
+    .reduce((sum, i) => sum + i.totalRuns, 0);
+
+  if (runsA > runsB) {
+    const diff = runsA - runsB;
+    const margin = `${diff} run${diff === 1 ? "" : "s"}`;
+    return {
+      winnerTeamId: teamA.id,
+      winnerName: teamA.name,
+      winnerShortName: teamA.shortName,
+      margin,
+      summary: `${teamA.name} won by ${margin}`,
+      isTie: false,
+    };
+  }
+  if (runsB > runsA) {
+    const diff = runsB - runsA;
+    const margin = `${diff} run${diff === 1 ? "" : "s"}`;
+    return {
+      winnerTeamId: teamB.id,
+      winnerName: teamB.name,
+      winnerShortName: teamB.shortName,
+      margin,
+      summary: `${teamB.name} won by ${margin}`,
+      isTie: false,
+    };
+  }
+  return {
+    winnerTeamId: null,
+    winnerName: null,
+    winnerShortName: null,
+    margin: "Draw",
+    summary: "Match ended in a draw",
+    isTie: true,
+  };
+}

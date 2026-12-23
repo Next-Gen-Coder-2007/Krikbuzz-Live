@@ -11,6 +11,16 @@ export interface IMatchPlayingXI {
   players: Types.ObjectId[];
 }
 
+export interface IMatchResult {
+  winnerTeamId: Types.ObjectId | null;
+  winnerName: string | null;
+  winnerShortName: string | null;
+  margin: string;
+  summary: string;
+  isTie: boolean;
+  completedAt: Date;
+}
+
 export interface IMatch {
   title: string;
   teams: [Types.ObjectId, Types.ObjectId];
@@ -19,6 +29,7 @@ export interface IMatch {
   venue: string;
   startTime: Date;
   status: MatchStatus;
+  result?: IMatchResult | null;
   createdBy: Types.ObjectId;
   createdAt: Date;
   updatedAt: Date;
@@ -40,6 +51,19 @@ const playingXISchema = new Schema<IMatchPlayingXI>(
         required: true,
       },
     ],
+  },
+  { _id: false },
+);
+
+const matchResultSchema = new Schema<IMatchResult>(
+  {
+    winnerTeamId: { type: Schema.Types.ObjectId, ref: "Team", default: null },
+    winnerName: { type: String, default: null },
+    winnerShortName: { type: String, default: null },
+    margin: { type: String, required: true },
+    summary: { type: String, required: true },
+    isTie: { type: Boolean, default: false },
+    completedAt: { type: Date, required: true },
   },
   { _id: false },
 );
@@ -111,6 +135,10 @@ const matchSchema = new Schema<IMatch>(
       enum: MATCH_STATUSES,
       default: "upcoming",
       required: true,
+    },
+    result: {
+      type: matchResultSchema,
+      default: null,
     },
     createdBy: {
       type: Schema.Types.ObjectId,
