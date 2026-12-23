@@ -8,6 +8,9 @@ import {
 interface ScorecardPanelProps {
   recentBalls: LiveBall[];
   scorecardInnings: ScorecardInnings | null;
+  totalBallsAvailable?: number;
+  loadingAllBalls?: boolean;
+  onLoadAllBalls?: () => void;
 }
 
 function getBallBadgeColor(ball: LiveBall): string {
@@ -90,18 +93,31 @@ function formatDeliveryDescription(ball: LiveBall): { headline: string; tone: st
 export default function ScorecardPanel({
   recentBalls,
   scorecardInnings,
+  totalBallsAvailable,
+  loadingAllBalls,
+  onLoadAllBalls,
 }: ScorecardPanelProps) {
   const [tab, setTab] = useState<"batting" | "bowling">("batting");
+  const [showAllBalls, setShowAllBalls] = useState(false);
+  const displayedBalls = showAllBalls ? recentBalls : recentBalls.slice(0, 12);
+  const displayedBadges = showAllBalls ? recentBalls : recentBalls.slice(0, 18);
+  const hasHiddenHistory =
+    (typeof totalBallsAvailable === "number" && totalBallsAvailable > recentBalls.length) ||
+    recentBalls.length > 12;
 
   return (
     <div className="space-y-4">
       <section className="rounded-xl border border-[#E2E8F0] bg-white p-5">
         <div className="flex items-center justify-between gap-2">
           <h3 className="text-xs font-extrabold uppercase tracking-[0.14em] text-[#111827]">
-            Recent Deliveries
+            Ball-by-Ball Deliveries
           </h3>
           <span className="text-xs font-medium text-[#64748B] tabular-nums">
-            Last {recentBalls.length} balls
+            Showing {recentBalls.length}
+            {typeof totalBallsAvailable === "number" && totalBallsAvailable > recentBalls.length
+              ? ` of ${totalBallsAvailable}`
+              : ""}{" "}
+            ball{recentBalls.length === 1 ? "" : "s"}
           </span>
         </div>
 
@@ -112,7 +128,7 @@ export default function ScorecardPanel({
         ) : (
           <>
             <div className="mt-3 flex flex-wrap gap-2">
-              {recentBalls.slice(0, 18).map((ball) => (
+              {displayedBadges.map((ball) => (
                 <span
                   key={ball.sequence}
                   title={`#${ball.sequence} · ${ball.over}.${ball.ballInOver}${ball.commentary ? ` — ${ball.commentary}` : ""}`}
@@ -124,7 +140,7 @@ export default function ScorecardPanel({
             </div>
 
             <div className="mt-4 divide-y divide-[#E2E8F0] overflow-hidden rounded-lg border border-[#E2E8F0]">
-              {recentBalls.slice(0, 6).map((ball) => {
+              {displayedBalls.map((ball) => {
                 const bowlerName = getShortPlayerName(ball.bowler);
                 const strikerName = getShortPlayerName(ball.striker);
                 const { headline, tone } = formatDeliveryDescription(ball);
@@ -160,6 +176,46 @@ export default function ScorecardPanel({
                 );
               })}
             </div>
+
+            {hasHiddenHistory && (
+              <div className="mt-3 flex flex-wrap items-center justify-center gap-2">
+                {!showAllBalls && recentBalls.length > 12 && (
+                  <button
+                    type="button"
+                    onClick={() => setShowAllBalls(true)}
+                    className="inline-flex h-8 items-center rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-3.5 text-xs font-bold text-[#334155] hover:bg-[#E2E8F0] cursor-pointer"
+                  >
+                    Show all {recentBalls.length} loaded balls
+                  </button>
+                )}
+                {showAllBalls && recentBalls.length > 12 && (
+                  <button
+                    type="button"
+                    onClick={() => setShowAllBalls(false)}
+                    className="inline-flex h-8 items-center rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-3.5 text-xs font-bold text-[#334155] hover:bg-[#E2E8F0] cursor-pointer"
+                  >
+                    Collapse to latest 12
+                  </button>
+                )}
+                {onLoadAllBalls &&
+                  typeof totalBallsAvailable === "number" &&
+                  totalBallsAvailable > recentBalls.length && (
+                    <button
+                      type="button"
+                      disabled={loadingAllBalls}
+                      onClick={() => {
+                        setShowAllBalls(true);
+                        onLoadAllBalls();
+                      }}
+                      className="inline-flex h-8 items-center rounded-lg bg-[#111827] px-3.5 text-xs font-bold text-white hover:bg-[#1F2937] disabled:opacity-50 cursor-pointer"
+                    >
+                      {loadingAllBalls
+                        ? "Loading full history..."
+                        : `Load all ${totalBallsAvailable} balls for this innings`}
+                    </button>
+                  )}
+              </div>
+            )}
           </>
         )}
       </section>

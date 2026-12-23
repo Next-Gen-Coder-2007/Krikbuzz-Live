@@ -15,6 +15,7 @@ import {
   resolveId,
   type LiveBall,
   type LiveInnings,
+  type MatchResult,
   type MatchScorecard,
 } from "./types.ts";
 import {
@@ -70,11 +71,6 @@ export default function LiveControlPage() {
   useEffect(() => {
     void fetchMatches();
   }, [fetchMatches]);
-
-  const selectedMatch = useMemo(
-    () => matches.find((m) => m.id === selectedMatchId) ?? null,
-    [matches, selectedMatchId],
-  );
 
   const activeInnings = useMemo(() => {
     const inProg = inningsList.find((i) => i.status === "in_progress");
@@ -142,10 +138,28 @@ export default function LiveControlPage() {
     setScorecard((prev) => applyInningsUpdateToScorecard(prev, innings));
   }, []);
 
+  const handleWsMatchCompleted = useCallback((result: MatchResult) => {
+    const matchId = activeMatchIdRef.current;
+    if (!matchId) return;
+    setMatches((prev) =>
+      prev.map((m) => (m.id === matchId ? { ...m, status: "completed", result } : m)),
+    );
+    setScorecard((prev) =>
+      prev ? { ...prev, match: { ...prev.match, status: "completed", result } } : prev,
+    );
+    showSuccess(result.summary || "Match completed!");
+  }, [showSuccess]);
+
+  const selectedMatch = useMemo(
+    () => matches.find((m) => m.id === selectedMatchId) ?? null,
+    [matches, selectedMatchId],
+  );
+
   const { status: wsStatus, markSequencesSeen } = useMatchWebSocket({
-    matchId: selectedMatchId,
+    matchId: selectedMatch?.status === "live" ? selectedMatchId : null,
     onBall: handleWsBall,
     onInningsUpdate: handleWsInningsUpdate,
+    onMatchCompleted: handleWsMatchCompleted,
     onSnapshot: (innings) => {
       if (innings.length > 0) setInningsList(innings);
     },

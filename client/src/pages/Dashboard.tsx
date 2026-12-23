@@ -14,11 +14,13 @@ import { api, getApiErrorMessage } from "../api/client.ts";
 import Loader from "../components/Loader.tsx";
 import CommentaryPanel from "../components/admin/live/CommentaryPanel.tsx";
 import ScorecardPanel from "../components/admin/live/ScorecardPanel.tsx";
+import WinnerBanner from "../components/admin/live/WinnerBanner.tsx";
 import {
   resolveId,
   type CommentaryItem,
   type LiveBall,
   type LiveInnings,
+  type MatchResult,
   type MatchScorecard,
 } from "../components/admin/live/types.ts";
 import {
@@ -73,6 +75,8 @@ export default function Dashboard() {
   const [inningsList, setInningsList] = useState<LiveInnings[]>([]);
   const [selectedInningsNumber, setSelectedInningsNumber] = useState<number | null>(null);
   const [recentBalls, setRecentBalls] = useState<LiveBall[]>([]);
+  const [totalBallsInMatch, setTotalBallsInMatch] = useState(0);
+  const [loadingAllBalls, setLoadingAllBalls] = useState(false);
   const [scorecard, setScorecard] = useState<MatchScorecard | null>(null);
   const [loadingMatchState, setLoadingMatchState] = useState(false);
 
@@ -147,7 +151,9 @@ export default function Dashboard() {
       setLoadingMatchState(true);
       try {
         const [ballsRes, scRes] = await Promise.all([
-          api.get<{ balls: LiveBall[] }>(`/matches/${matchId}/balls?limit=30&order=desc`),
+          api.get<{ balls: LiveBall[]; pagination?: { total: number } }>(
+            `/matches/${matchId}/balls?limit=100&order=desc`,
+          ),
           api.get<MatchScorecard>(`/matches/${matchId}/scorecard`),
         ]);
         // Drop stale responses if user switched to another match
@@ -155,6 +161,7 @@ export default function Dashboard() {
 
         setInningsList(scRes.data.innings);
         setRecentBalls(ballsRes.data.balls);
+        setTotalBallsInMatch(ballsRes.data.pagination?.total ?? ballsRes.data.balls.length);
         setScorecard(scRes.data);
 
         const active =
@@ -183,8 +190,9 @@ export default function Dashboard() {
       setRecentBalls((prev) => {
         if (ball.sequence === 1) return [ball];
         if (prev.some((b) => b.sequence === ball.sequence)) return prev;
-        return [ball, ...prev].sort((a, b) => b.sequence - a.sequence).slice(0, 30);
+        return [ball, ...prev].sort((a, b) => b.sequence - a.sequence);
       });
+      setTotalBallsInMatch((prev) => prev + 1);
 
       if (updatedInnings) {
         setInningsList((prev) => {
@@ -271,11 +279,88 @@ export default function Dashboard() {
     });
   }, []);
 
+  const handleLoadAllBalls = useCallback(async () => {
+    const matchId = activeMatchIdRef.current;
+    if (!matchId) return;
+    setLoadingAllBalls(true);
+    try {
+      const collected: LiveBall[] = [];
+      let page = 1;
+      let totalPages = 1;
+      const inningsParam = selectedInningsNumber ? `&inningsNumber=${selectedInningsNumber}` : "";
+      do {
+        const { data } = await api.get<{
+          balls: LiveBall[];
+          pagination: { total: number; totalPages: number };
+        }>(`/matches/${matchId}/balls?limit=100&page=${page}&order=desc${inningsParam}`);
+        if (activeMatchIdRef.current !== matchId) return;
+        collected.push(...data.balls);
+        totalPages = data.pagination.totalPages;
+        setTotalBallsInMatch(data.pagination.total);
+        page += 1;
+      } while (page <= totalPages && page <= 20);
+
+      setRecentBalls((prev) => {
+        const dedup = new Map(prev.map((b) => [b.sequence, b]));
+        for (const b of collected) dedup.set(b.sequence, b);
+        return Array.from(dedup.values()).sort((a, b) => b.sequence - a.sequence);
+      });
+    } catch {
+      // Keep already loaded balls
+    } finally {
+      if (activeMatchIdRef.current === matchId) setLoadingAllBalls(false);
+    }
+  }, [selectedInningsNumber]);
+
+  // Whenever the user switches innings tabs, fetch that innings' balls so history is never empty
+  useEffect(() => {
+    if (!selectedMatchId || !selectedInningsNumber) return;
+    let active = true;
+    api
+      .get<{ balls: LiveBall[]; pagination?: { total: number } }>(
+        `/matches/${selectedMatchId}/balls?inningsNumber=${selectedInningsNumber}&limit=100&order=desc`,
+      )
+      .then(({ data }) => {
+        if (!active || activeMatchIdRef.current !== selectedMatchId) return;
+        setTotalBallsInMatch(data.pagination?.total ?? data.balls.length);
+        setRecentBalls((prev) => {
+          const dedup = new Map(prev.map((b) => [b.sequence, b]));
+          for (const b of data.balls) dedup.set(b.sequence, b);
+          return Array.from(dedup.values()).sort((a, b) => b.sequence - a.sequence);
+        });
+      })
+      .catch(() => {
+        // Ignore transient errors
+      });
+    return () => {
+      active = false;
+    };
+  }, [selectedMatchId, selectedInningsNumber]);
+
+  const handleWsMatchCompleted = useCallback((result: MatchResult) => {
+    const matchId = activeMatchIdRef.current;
+    if (!matchId) return;
+    setMatches((prev) =>
+      prev.map((m) => (m.id === matchId ? { ...m, status: "completed", result } : m)),
+    );
+    setScorecard((prev) =>
+      prev ? { ...prev, match: { ...prev.match, status: "completed", result } } : prev,
+    );
+  }, []);
+
+  const selectedMatch = useMemo(
+    () => matches.find((m) => m.id === selectedMatchId) ?? null,
+    [matches, selectedMatchId],
+  );
+
+  const shouldConnectWs = selectedMatch?.status === "live" ? selectedMatchId : null;
+
   const { status: wsStatus, markSequencesSeen } = useMatchWebSocket({
-    matchId: selectedMatchId,
+    matchId: shouldConnectWs,
     onBall: handleWsBall,
     onInningsUpdate: handleWsInningsUpdate,
     onCommentary: handleWsCommentary,
+    onMatchCompleted: handleWsMatchCompleted,
     onSnapshot: (innings) => {
       if (innings.length > 0) setInningsList(innings);
     },
@@ -330,11 +415,6 @@ export default function Dashboard() {
     if (statusTab === "all") return matches;
     return matches.filter((m) => m.status === statusTab);
   }, [matches, statusTab]);
-
-  const selectedMatch = useMemo(
-    () => matches.find((m) => m.id === selectedMatchId) ?? null,
-    [matches, selectedMatchId],
-  );
 
   const currentInnings = useMemo(() => {
     if (selectedInningsNumber !== null) {
@@ -417,17 +497,27 @@ export default function Dashboard() {
           <div className="flex items-center gap-2.5">
             <span
               className={`hidden sm:inline-flex h-8 items-center gap-1.5 rounded-full border px-3 text-xs font-bold ${
-                wsStatus === "connected"
-                  ? "border-[#A7F3D0] bg-[#ECFDF5] text-[#047857]"
-                  : "border-[#CBD5E1] bg-[#F1F5F9] text-[#475569]"
+                selectedMatch?.status !== "live"
+                  ? "border-[#E2E8F0] bg-[#F8FAFC] text-[#64748B]"
+                  : wsStatus === "connected"
+                    ? "border-[#A7F3D0] bg-[#ECFDF5] text-[#047857]"
+                    : "border-[#CBD5E1] bg-[#F1F5F9] text-[#475569]"
               }`}
             >
-              {wsStatus === "connected" ? (
-                <Wifi className="h-3.5 w-3.5" strokeWidth={2.25} />
-              ) : (
-                <WifiOff className="h-3.5 w-3.5" strokeWidth={2.25} />
-              )}
-              {wsStatus === "connected" ? "Live Feed" : "Syncing"}
+              {selectedMatch?.status === "live" ? (
+                wsStatus === "connected" ? (
+                  <Wifi className="h-3.5 w-3.5" strokeWidth={2.25} />
+                ) : (
+                  <WifiOff className="h-3.5 w-3.5" strokeWidth={2.25} />
+                )
+              ) : null}
+              {selectedMatch?.status === "completed"
+                ? "Final Result"
+                : selectedMatch?.status === "upcoming"
+                  ? "Upcoming"
+                  : wsStatus === "connected"
+                    ? "Live Feed"
+                    : "Syncing"}
             </span>
 
             {user.role === "admin" && (
@@ -660,6 +750,24 @@ export default function Dashboard() {
                   )}
                 </section>
 
+                {(() => {
+                  const matchResult = selectedMatch.result ?? scorecard?.match.result ?? null;
+                  if (selectedMatch.status === "completed" && matchResult) {
+                    return (
+                      <WinnerBanner
+                        result={matchResult}
+                        inningsList={inningsList}
+                        teams={selectedMatch.teams.map((t) => ({
+                          id: t.id,
+                          name: t.name,
+                          shortName: t.shortName,
+                        }))}
+                      />
+                    );
+                  }
+                  return null;
+                })()}
+
                 {inningsList.length > 1 && (
                   <div className="flex flex-wrap items-center gap-2">
                     {inningsList.map((inn) => {
@@ -699,6 +807,9 @@ export default function Dashboard() {
                     <ScorecardPanel
                       recentBalls={filteredRecentBalls}
                       scorecardInnings={currentScorecardInnings}
+                      totalBallsAvailable={totalBallsInMatch}
+                      loadingAllBalls={loadingAllBalls}
+                      onLoadAllBalls={() => void handleLoadAllBalls()}
                     />
                     <CommentaryPanel
                       items={commentaryItems}
