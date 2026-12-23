@@ -9,6 +9,7 @@ import { User } from "../models/user.model.js";
 import {
   broadcastBallRecorded,
   broadcastInningsUpdated,
+  broadcastMatchCompleted,
   broadcastMatchReset,
   registerDemoMatchResolver,
   setMatchCycleId,
@@ -246,12 +247,18 @@ async function pickTwoRandomDemoTeams(): Promise<
 
 export async function ensureDemoMatch(adminUserId?: string): Promise<string> {
   if (state.matchId && mongoose.Types.ObjectId.isValid(state.matchId)) {
-    const exists = await Match.exists({ _id: state.matchId });
-    if (exists) return state.matchId;
+    const existingStateMatch = await Match.findById(state.matchId)
+      .select("status")
+      .lean();
+    if (existingStateMatch && existingStateMatch.status !== "completed") {
+      return state.matchId;
+    }
   }
 
+  // Resume only an active/upcoming demo match; never overwrite or delete a completed match
   const existing = await Match.findOne({
-    title: { $in: [DEMO_MATCH_TITLE] },
+    title: { $regex: /Live Demo T20$|^Krikbuzz Live Demo Match$/i },
+    status: { $ne: "completed" },
   })
     .sort({ createdAt: -1 })
     .lean();
@@ -260,36 +267,7 @@ export async function ensureDemoMatch(adminUserId?: string): Promise<string> {
     return state.matchId;
   }
 
-  // Fallback: look for previously created demo match by venue/title suffix
-  const existingByTag = await Match.findOne({
-    title: /Live Demo T20$/i,
-  })
-    .sort({ createdAt: -1 })
-    .lean();
-  if (existingByTag) {
-    state.matchId = existingByTag._id.toString();
-    return state.matchId;
-  }
-
-  const [teamA, teamB] = await pickTwoRandomDemoTeams();
-  const creatorId = await resolveAdminUserId(adminUserId);
-
-  const created = await Match.create({
-    title: `${teamA.name} vs ${teamB.name} — Live Demo T20`,
-    teams: [teamA._id, teamB._id],
-    playingXI: [
-      { team: teamA._id, players: teamA.xi },
-      { team: teamB._id, players: teamB.xi },
-    ],
-    format: "T20",
-    venue: pick(DEMO_VENUES),
-    startTime: new Date(),
-    status: "upcoming",
-    createdBy: creatorId,
-  });
-
-  state.matchId = created._id.toString();
-  return state.matchId;
+  return createFreshDemoMatch(adminUserId);
 }
 
 export function getDemoMatchIdSync(): string | null {
@@ -488,20 +466,9 @@ async function runTick(adminUserId: string): Promise<void> {
         return;
       }
 
-      // When simulating a user-selected real match, STOP cleanly when finished (never wipe real data!)
-      if (state.isCustomMatch) {
-        stopDemoSimulator();
-        state.lastError = null;
-        return;
-      }
-
-      // 3-tick post-match pause so fans can see final match result before a brand new match begins
-      if (state.pendingResetTicks < 3) {
-        state.pendingResetTicks += 1;
-        return;
-      }
-      await resetDemoMatchData(matchId, true);
-      await startNextDemoInnings(matchId, 1);
+      // Never delete or reset a completed match! Preserve it permanently in history and stop cleanly.
+      stopDemoSimulator();
+      state.lastError = null;
       return;
     }
 
@@ -571,6 +538,11 @@ async function runTick(adminUserId: string): Promise<void> {
 
     if (!result.idempotentReplay && result.innings) {
       broadcastBallRecorded(matchId, result.ball, result.innings);
+      if ("matchCompleted" in result && result.matchCompleted && result.matchResult) {
+        broadcastMatchCompleted(matchId, result.matchResult);
+        // Stop automatically once a match completes (completed matches are permanently locked!)
+        stopDemoSimulator();
+      }
       scheduleBallCommentary(matchId, result.ball, result.innings);
       state.deliveriesGenerated += 1;
     }
