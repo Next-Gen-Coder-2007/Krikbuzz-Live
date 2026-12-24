@@ -4,6 +4,8 @@ import type { CommentaryItem, LiveBall, LiveInnings, MatchResult } from "./types
 export type WsStatus = "disconnected" | "connecting" | "connected" | "reconnecting";
 
 const MAX_SEEN_SEQUENCES = 1000;
+const MAX_PENDING_BALLS = 200;
+const GAP_RESYNC_DELAY_MS = 1500;
 
 export interface ChatMessageItem {
   id: string;
@@ -14,6 +16,12 @@ export interface ChatMessageItem {
   message: string;
   status: "visible" | "flagged" | "hidden";
   createdAt: string;
+}
+
+interface PendingBallEntry {
+  ball: LiveBall;
+  innings: LiveInnings | undefined;
+  isReplay: boolean;
 }
 
 interface UseMatchWebSocketOptions {
@@ -27,7 +35,7 @@ interface UseMatchWebSocketOptions {
   onChatMessage?: (message: ChatMessageItem) => void;
   onSnapshot?: (innings: LiveInnings[], lastSequence: number, cycleId?: string) => void;
   onReset?: (cycleId: string) => void;
-  onResyncRequired?: (latestSequence: number) => void;
+  onResyncRequired?: (latestSequence: number) => void | Promise<void>;
 }
 
 function getWsBaseUrl(): string {
@@ -65,9 +73,17 @@ export function useMatchWebSocket({
   const [status, setStatus] = useState<WsStatus>("disconnected");
   const activeMatchIdRef = useRef<string | null>(matchId);
   const cycleIdRef = useRef<string | null>(null);
-  const lastSeqRef = useRef<number>(0);
+  // Contiguous sequence cursor: ONLY advances when every sequence <= cursor is processed
+  const lastContiguousSeqRef = useRef<number>(0);
+  // Bounded out-of-order buffer for deliveries that arrive ahead of a missing sequence
+  const pendingBallsRef = useRef<Map<number, PendingBallEntry>>(new Map());
   const seenSeqRef = useRef<Set<number>>(new Set());
   const retryCountRef = useRef<number>(0);
+  // Explicit recovering state: while REST recovery runs, incoming live WS events are buffered
+  // instead of overlapping with REST recovery or bypassing the gap check with a zero cursor.
+  const recoveringRef = useRef<boolean>(false);
+  const [isRecovering, setIsRecovering] = useState(false);
+  const recoverySafetyTimerRef = useRef<number | null>(null);
   const callbacksRef = useRef({
     onBall,
     onInningsUpdate,
@@ -93,13 +109,50 @@ export function useMatchWebSocket({
   };
   activeMatchIdRef.current = matchId;
 
+  const gapTimerRef = useRef<number | null>(null);
+
+  const clearRecoverySafetyTimer = useCallback(() => {
+    if (recoverySafetyTimerRef.current !== null) {
+      window.clearTimeout(recoverySafetyTimerRef.current);
+      recoverySafetyTimerRef.current = null;
+    }
+  }, []);
+  const clearGapTimer = useCallback(() => {
+    if (gapTimerRef.current !== null) {
+      window.clearTimeout(gapTimerRef.current);
+      gapTimerRef.current = null;
+    }
+  }, []);
+
+  const finishRecovery = useCallback(() => {
+    clearRecoverySafetyTimer();
+    if (!recoveringRef.current) return;
+    recoveringRef.current = false;
+    setIsRecovering(false);
+
+    // Flush any buffered live balls that now attach contiguously in ascending sequence order
+    while (pendingBallsRef.current.has(lastContiguousSeqRef.current + 1)) {
+      const nextSeq = lastContiguousSeqRef.current + 1;
+      const entry = pendingBallsRef.current.get(nextSeq)!;
+      pendingBallsRef.current.delete(nextSeq);
+      addBoundedSeq(seenSeqRef.current, nextSeq);
+      lastContiguousSeqRef.current = nextSeq;
+      callbacksRef.current.onBall(entry.ball, entry.innings, entry.isReplay);
+    }
+  }, [clearRecoverySafetyTimer]);
+
   // Reset sequence tracking only when switching to a different match
   useEffect(() => {
-    lastSeqRef.current = 0;
+    clearGapTimer();
+    clearRecoverySafetyTimer();
+    recoveringRef.current = false;
+    setIsRecovering(false);
+    lastContiguousSeqRef.current = 0;
+    pendingBallsRef.current.clear();
     cycleIdRef.current = null;
     seenSeqRef.current = new Set();
     retryCountRef.current = 0;
-  }, [matchId]);
+  }, [matchId, clearGapTimer, clearRecoverySafetyTimer]);
 
   useEffect(() => {
     if (!matchId || !ready) {
@@ -112,20 +165,84 @@ export function useMatchWebSocket({
     let activeSocket: WebSocket | null = null;
     let reconnectTimer: number | null = null;
 
+    const resetSequenceState = () => {
+      clearGapTimer();
+      clearRecoverySafetyTimer();
+      recoveringRef.current = false;
+      setIsRecovering(false);
+      seenSeqRef.current = new Set();
+      pendingBallsRef.current.clear();
+      lastContiguousSeqRef.current = 0;
+    };
+
     const handleCycleChange = (incomingCycleId?: string) => {
       if (!incomingCycleId) return;
       if (cycleIdRef.current !== null && cycleIdRef.current !== incomingCycleId) {
-        seenSeqRef.current = new Set();
-        lastSeqRef.current = 0;
+        resetSequenceState();
         callbacksRef.current.onReset?.(incomingCycleId);
       }
       cycleIdRef.current = incomingCycleId;
     };
 
+    const triggerResync = (targetSeq: number) => {
+      if (recoveringRef.current) return;
+      clearGapTimer();
+      clearRecoverySafetyTimer();
+      recoveringRef.current = true;
+      setIsRecovering(true);
+
+      // Keep lastContiguousSeqRef intact (NEVER reset to 0) and keep pendingBallsRef ready to
+      // buffer incoming live WS deliveries while REST recovery runs.
+      const maybePromise = callbacksRef.current.onResyncRequired?.(targetSeq);
+      if (maybePromise && typeof (maybePromise as Promise<void>).then === "function") {
+        void (maybePromise as Promise<void>).finally(() => {
+          if (!disposed && activeMatchIdRef.current === subscribedMatchId) {
+            finishRecovery();
+          }
+        });
+      } else {
+        // Safety net for synchronous callers: auto-exit recovery after 5s if not explicitly completed
+        recoverySafetyTimerRef.current = window.setTimeout(() => {
+          if (!disposed && activeMatchIdRef.current === subscribedMatchId) {
+            finishRecovery();
+          }
+        }, 5000);
+      }
+    };
+
+    const drainPending = () => {
+      let advanced = false;
+      while (pendingBallsRef.current.has(lastContiguousSeqRef.current + 1)) {
+        const nextSeq = lastContiguousSeqRef.current + 1;
+        const entry = pendingBallsRef.current.get(nextSeq)!;
+        pendingBallsRef.current.delete(nextSeq);
+        addBoundedSeq(seenSeqRef.current, nextSeq);
+        lastContiguousSeqRef.current = nextSeq;
+        advanced = true;
+        callbacksRef.current.onBall(entry.ball, entry.innings, entry.isReplay);
+      }
+      if (advanced && pendingBallsRef.current.size === 0) {
+        clearGapTimer();
+      }
+    };
+
+    const scheduleGapRecovery = (targetSeq: number) => {
+      if (gapTimerRef.current !== null) return;
+      gapTimerRef.current = window.setTimeout(() => {
+        gapTimerRef.current = null;
+        if (disposed || activeMatchIdRef.current !== subscribedMatchId) return;
+        if (pendingBallsRef.current.size > 0) {
+          // Request recovery from the caller without advancing past the missing sequence
+          triggerResync(targetSeq);
+        }
+      }, GAP_RESYNC_DELAY_MS);
+    };
+
     const connect = () => {
       if (disposed || activeMatchIdRef.current !== subscribedMatchId) return;
 
-      const since = lastSeqRef.current;
+      // Always reconnect using the last CONTIGUOUSLY processed sequence so gaps are replayed
+      const since = lastContiguousSeqRef.current;
       const url = `${getWsBaseUrl()}?matchId=${encodeURIComponent(subscribedMatchId)}&since=${since}`;
       setStatus(retryCountRef.current > 0 ? "reconnecting" : "connecting");
 
@@ -165,25 +282,27 @@ export function useMatchWebSocket({
           if (data.matchId && data.matchId !== subscribedMatchId) return;
 
           if (data.type === "reset" && data.cycleId) {
-            seenSeqRef.current = new Set();
-            lastSeqRef.current = 0;
+            resetSequenceState();
             cycleIdRef.current = data.cycleId;
             callbacksRef.current.onReset?.(data.cycleId);
             return;
           }
 
           if (data.type === "resync_required") {
-            seenSeqRef.current = new Set();
-            lastSeqRef.current = 0;
-            callbacksRef.current.onResyncRequired?.(data.latestSequence ?? 0);
+            triggerResync(data.latestSequence ?? 0);
             return;
           }
 
           handleCycleChange(data.cycleId);
 
           if (data.type === "snapshot") {
-            if (typeof data.lastSequence === "number" && data.lastSequence > lastSeqRef.current) {
-              lastSeqRef.current = data.lastSequence;
+            // Only advance the contiguous cursor from a snapshot when no gap is currently buffered
+            if (
+              pendingBallsRef.current.size === 0 &&
+              typeof data.lastSequence === "number" &&
+              data.lastSequence > lastContiguousSeqRef.current
+            ) {
+              lastContiguousSeqRef.current = data.lastSequence;
             }
             if (Array.isArray(data.innings)) {
               callbacksRef.current.onSnapshot?.(
@@ -194,25 +313,63 @@ export function useMatchWebSocket({
             }
           } else if ((data.type === "ball" || data.type === "replay_ball") && data.ball) {
             const seq = data.ball.sequence;
-            if (seenSeqRef.current.has(seq)) {
+            if (seq <= lastContiguousSeqRef.current || seenSeqRef.current.has(seq)) {
               return;
             }
-            if (lastSeqRef.current > 0 && seq > lastSeqRef.current + 1) {
-              seenSeqRef.current = new Set();
-              lastSeqRef.current = 0;
-              callbacksRef.current.onResyncRequired?.(seq);
-              return;
-            }
+
             const isReplay = data.type === "replay_ball" || Boolean(data.replayed);
-            addBoundedSeq(seenSeqRef.current, seq);
-            if (seq > lastSeqRef.current) lastSeqRef.current = seq;
-            callbacksRef.current.onBall(
-              data.ball,
+            const inningsPayload =
               !isReplay && data.innings && !Array.isArray(data.innings)
                 ? data.innings
-                : undefined,
+                : undefined;
+
+            // While REST recovery is running, buffer every incoming live ball cleanly — never overlap
+            if (recoveringRef.current) {
+              if (!pendingBallsRef.current.has(seq)) {
+                pendingBallsRef.current.set(seq, {
+                  ball: data.ball,
+                  innings: inningsPayload,
+                  isReplay,
+                });
+                if (pendingBallsRef.current.size > MAX_PENDING_BALLS) {
+                  const lowest = Math.min(...pendingBallsRef.current.keys());
+                  pendingBallsRef.current.delete(lowest);
+                }
+              }
+              return;
+            }
+
+            // If we have no baseline cursor yet, start from this delivery only if it's contiguous
+            if (lastContiguousSeqRef.current === 0 && seq > 1) {
+              pendingBallsRef.current.set(seq, { ball: data.ball, innings: inningsPayload, isReplay });
+              addBoundedSeq(seenSeqRef.current, seq);
+              lastContiguousSeqRef.current = seq;
+              pendingBallsRef.current.delete(seq);
+              callbacksRef.current.onBall(data.ball, inningsPayload, isReplay);
+              drainPending();
+              return;
+            }
+
+            if (pendingBallsRef.current.has(seq)) {
+              return;
+            }
+
+            pendingBallsRef.current.set(seq, {
+              ball: data.ball,
+              innings: inningsPayload,
               isReplay,
-            );
+            });
+
+            if (seq === lastContiguousSeqRef.current + 1) {
+              drainPending();
+            } else {
+              // Gap detected: do NOT advance lastContiguousSeqRef past the missing sequence!
+              if (pendingBallsRef.current.size > MAX_PENDING_BALLS) {
+                triggerResync(seq);
+              } else {
+                scheduleGapRecovery(seq);
+              }
+            }
           } else if (
             data.type === "innings_update" &&
             data.innings &&
@@ -250,6 +407,8 @@ export function useMatchWebSocket({
 
     return () => {
       disposed = true;
+      clearGapTimer();
+      clearRecoverySafetyTimer();
       if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
       if (activeSocket) {
         activeSocket.close();
@@ -257,27 +416,56 @@ export function useMatchWebSocket({
       }
       setStatus("disconnected");
     };
-  }, [matchId, ready]);
+  }, [matchId, ready, clearGapTimer, clearRecoverySafetyTimer, finishRecovery]);
 
-  const setLastSequence = useCallback((seq: number) => {
-    if (seq > lastSeqRef.current) {
-      lastSeqRef.current = seq;
-    }
-  }, []);
+  const setLastSequence = useCallback(
+    (seq: number) => {
+      if (seq > lastContiguousSeqRef.current && pendingBallsRef.current.size === 0) {
+        lastContiguousSeqRef.current = seq;
+      }
+    },
+    [],
+  );
 
   const markSequencesSeen = useCallback((seqs: number[]) => {
-    for (const seq of seqs) {
+    const sorted = [...seqs].sort((a, b) => a - b);
+    for (const seq of sorted) {
       addBoundedSeq(seenSeqRef.current, seq);
-      if (seq > lastSeqRef.current) {
-        lastSeqRef.current = seq;
+      // Only advance the contiguous cursor when there is no gap (or when initializing from 0)
+      if (
+        lastContiguousSeqRef.current === 0 ||
+        seq === lastContiguousSeqRef.current + 1
+      ) {
+        lastContiguousSeqRef.current = seq;
       }
+    }
+    // Drain any buffered pending balls that now attach contiguously
+    while (pendingBallsRef.current.has(lastContiguousSeqRef.current + 1)) {
+      const nextSeq = lastContiguousSeqRef.current + 1;
+      const entry = pendingBallsRef.current.get(nextSeq)!;
+      pendingBallsRef.current.delete(nextSeq);
+      addBoundedSeq(seenSeqRef.current, nextSeq);
+      lastContiguousSeqRef.current = nextSeq;
+      callbacksRef.current.onBall(entry.ball, entry.innings, entry.isReplay);
     }
   }, []);
 
   const resetSeenSequences = useCallback(() => {
+    clearGapTimer();
+    clearRecoverySafetyTimer();
+    recoveringRef.current = false;
+    setIsRecovering(false);
     seenSeqRef.current = new Set();
-    lastSeqRef.current = 0;
-  }, []);
+    pendingBallsRef.current.clear();
+    lastContiguousSeqRef.current = 0;
+  }, [clearGapTimer, clearRecoverySafetyTimer]);
 
-  return { status, setLastSequence, markSequencesSeen, resetSeenSequences };
+  return {
+    status,
+    isRecovering,
+    setLastSequence,
+    markSequencesSeen,
+    resetSeenSequences,
+    completeRecovery: finishRecovery,
+  };
 }

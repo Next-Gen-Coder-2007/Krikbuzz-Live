@@ -17,6 +17,27 @@ let subClient: Redis | null = null;
 let initialized = false;
 let matchEventHandler: ((envelope: RedisMatchEnvelope) => void) | null = null;
 const subscribedChannels = new Set<string>();
+const pendingSubscriptions = new Map<string, Promise<void>>();
+const lastPublishedSeqByMatch = new Map<string, number>();
+
+const redisMetrics = {
+  publishAttempts: 0,
+  publishSuccesses: 0,
+  publishFailures: 0,
+  publishSkippedUnavailable: 0,
+  lastPublishError: null as string | null,
+  lastPublishErrorAt: null as string | null,
+};
+
+export function getRedisMetrics() {
+  return {
+    configured: isRedisConfigured(),
+    ready: isRedisReady(),
+    subscribedChannels: subscribedChannels.size,
+    trackedMatches: lastPublishedSeqByMatch.size,
+    ...redisMetrics,
+  };
+}
 
 export function getInstanceId(): string {
   return INSTANCE_ID;
@@ -100,13 +121,27 @@ export async function subscribeMatchChannel(matchId: string): Promise<void> {
   if (!subClient) return;
   const channel = `${CHANNEL_PREFIX}${matchId}`;
   if (subscribedChannels.has(channel)) return;
-  subscribedChannels.add(channel);
-  try {
-    await subClient.subscribe(channel);
-  } catch (err) {
-    subscribedChannels.delete(channel);
-    console.warn("[Redis:sub] Failed to subscribe:", err instanceof Error ? err.message : err);
+
+  const inFlight = pendingSubscriptions.get(channel);
+  if (inFlight) {
+    await inFlight;
+    return;
   }
+
+  const subPromise = (async () => {
+    try {
+      await subClient.subscribe(channel);
+      subscribedChannels.add(channel);
+    } catch (err) {
+      subscribedChannels.delete(channel);
+      console.warn("[Redis:sub] Failed to subscribe:", err instanceof Error ? err.message : err);
+    } finally {
+      pendingSubscriptions.delete(channel);
+    }
+  })();
+
+  pendingSubscriptions.set(channel, subPromise);
+  await subPromise;
 }
 
 export async function unsubscribeMatchChannel(matchId: string): Promise<void> {
@@ -126,17 +161,43 @@ export function publishMatchEvent(
   payload: Record<string, unknown>,
   sequence: number | null,
 ): void {
-  if (!pubClient || pubClient.status !== "ready") return;
+  if (!isRedisConfigured()) return;
+
+  if (!pubClient || pubClient.status !== "ready") {
+    redisMetrics.publishSkippedUnavailable += 1;
+    console.warn(
+      `[Redis:pub] Unavailable while publishing match=${matchId} seq=${sequence ?? "none"} (local broadcast already delivered).`,
+    );
+    return;
+  }
+
+  redisMetrics.publishAttempts += 1;
   const envelope: RedisMatchEnvelope = {
     originInstanceId: INSTANCE_ID,
     matchId,
     sequence,
     payload,
   };
+
   void pubClient
     .publish(`${CHANNEL_PREFIX}${matchId}`, JSON.stringify(envelope))
-    .catch(() => {
-      // Local broadcast already succeeded; log silently without throwing
+    .then(() => {
+      redisMetrics.publishSuccesses += 1;
+      if (sequence !== null) {
+        const prev = lastPublishedSeqByMatch.get(matchId) ?? 0;
+        if (sequence > prev) {
+          lastPublishedSeqByMatch.set(matchId, sequence);
+        }
+      }
+    })
+    .catch((err: unknown) => {
+      redisMetrics.publishFailures += 1;
+      const msg = err instanceof Error ? err.message : String(err);
+      redisMetrics.lastPublishError = msg;
+      redisMetrics.lastPublishErrorAt = new Date().toISOString();
+      console.warn(
+        `[Redis:pub] Failed to publish match=${matchId} seq=${sequence ?? "none"}: ${msg}`,
+      );
     });
 }
 

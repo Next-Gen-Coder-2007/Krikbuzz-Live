@@ -27,10 +27,14 @@ interface MatchClient {
   state: ClientSyncState;
   buffer: BufferedEvent[];
   bufferOverflow: boolean;
+  highWaterSequence: number;
+  overflowFromSeq: number | null;
+  overflowToSeq: number | null;
 }
 
 const rooms = new Map<string, Set<MatchClient>>();
 const matchCycles = new Map<string, string>();
+const lastSeenSeqByMatch = new Map<string, number>();
 const ipConnections = new Map<string, number>();
 function getPositiveIntEnv(name: string, fallback: number): number {
   const raw = process.env[name];
@@ -39,14 +43,16 @@ function getPositiveIntEnv(name: string, fallback: number): number {
   return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
 }
 
-const MAX_REPLAY_BALLS = 2000;
-const REPLAY_CHUNK_SIZE = 100;
-const MAX_SYNC_BUFFER = 500;
+const REPLAY_CHUNK_SIZE = getPositiveIntEnv("WS_REPLAY_CHUNK_SIZE", 100);
+const MAX_SYNC_BUFFER = getPositiveIntEnv("WS_MAX_SYNC_BUFFER", 500);
+const MAX_CATCHUP_PASSES = 5;
 const MAX_WS_PAYLOAD_BYTES = 4096;
+const MAX_BUFFERED_BYTES = getPositiveIntEnv("WS_MAX_BUFFERED_BYTES", 1024 * 1024);
 const MAX_CONNECTIONS_PER_IP = getPositiveIntEnv("WS_MAX_CONNECTIONS_PER_IP", 100);
 const MAX_TOTAL_CONNECTIONS = getPositiveIntEnv("WS_MAX_TOTAL_CONNECTIONS", 10_000);
 const HEARTBEAT_INTERVAL_MS = 30_000;
 let totalConnections = 0;
+let slowClientDisconnects = 0;
 
 export function getWebSocketStats() {
   return {
@@ -54,6 +60,8 @@ export function getWebSocketStats() {
     activeRooms: rooms.size,
     maxTotalConnections: MAX_TOTAL_CONNECTIONS,
     maxConnectionsPerIp: MAX_CONNECTIONS_PER_IP,
+    maxBufferedBytes: MAX_BUFFERED_BYTES,
+    slowClientDisconnects,
     redisPubSubReady: isRedisReady(),
   };
 }
@@ -72,9 +80,8 @@ export function getMatchCycleId(matchId: string): string | null {
   return matchCycles.get(matchId) ?? null;
 }
 
-function addClientToRoom(client: MatchClient): void {
+function addClientToRoom(client: MatchClient): Promise<void> {
   let room = rooms.get(client.matchId);
-  const isNewRoom = !room;
   if (!room) {
     room = new Set<MatchClient>();
     rooms.set(client.matchId, room);
@@ -82,9 +89,9 @@ function addClientToRoom(client: MatchClient): void {
   room.add(client);
   totalConnections += 1;
   ipConnections.set(client.ip, (ipConnections.get(client.ip) ?? 0) + 1);
-  if (isNewRoom) {
-    void subscribeMatchChannel(client.matchId);
-  }
+  // Always await (deduplicated in-flight inside redis.ts) so no client reads the replay boundary
+  // before this instance's Redis match channel subscription is guaranteed active.
+  return subscribeMatchChannel(client.matchId);
 }
 
 function removeClientFromRoom(client: MatchClient): void {
@@ -100,14 +107,26 @@ function removeClientFromRoom(client: MatchClient): void {
   }
   if (room.size === 0) {
     rooms.delete(client.matchId);
+    lastSeenSeqByMatch.delete(client.matchId);
     void unsubscribeMatchChannel(client.matchId);
   }
 }
 
-function safeSend(ws: WebSocket, payload: unknown): void {
-  if (ws.readyState === WebSocket.OPEN) {
-    ws.send(JSON.stringify(payload));
+function sendSerialized(ws: WebSocket, serialized: string): boolean {
+  if (ws.readyState !== WebSocket.OPEN) return false;
+  if (ws.bufferedAmount > MAX_BUFFERED_BYTES) {
+    slowClientDisconnects += 1;
+    // Disconnect slow consumer so it reconnects cleanly and replays missed balls from MongoDB
+    ws.close(4008, "Client too slow");
+    return false;
   }
+  ws.send(serialized);
+  return true;
+}
+
+function safeSend(ws: WebSocket, payload: unknown): boolean {
+  if (ws.readyState !== WebSocket.OPEN) return false;
+  return sendSerialized(ws, JSON.stringify(payload));
 }
 
 function deliverToLocalRoom(
@@ -124,10 +143,23 @@ function deliverToLocalRoom(
 
     // Buffer live events while the client is replaying historical events to prevent out-of-order delivery
     if (client.state === "synchronizing") {
-      if (client.buffer.length >= MAX_SYNC_BUFFER) {
+      if (sequence !== null && sequence > client.highWaterSequence) {
+        client.highWaterSequence = sequence;
+      }
+      if (client.buffer.length >= MAX_SYNC_BUFFER || client.bufferOverflow) {
         client.bufferOverflow = true;
+        if (sequence !== null) {
+          client.overflowFromSeq =
+            client.overflowFromSeq === null
+              ? sequence
+              : Math.min(client.overflowFromSeq, sequence);
+          client.overflowToSeq =
+            client.overflowToSeq === null
+              ? sequence
+              : Math.max(client.overflowToSeq, sequence);
+        }
         client.buffer.length = 0;
-      } else if (!client.bufferOverflow) {
+      } else {
         client.buffer.push({ sequence, payload });
       }
       continue;
@@ -136,7 +168,7 @@ function deliverToLocalRoom(
     if (serialized === null) {
       serialized = JSON.stringify(payload);
     }
-    client.ws.send(serialized);
+    sendSerialized(client.ws, serialized);
   }
 }
 
@@ -247,13 +279,73 @@ export function broadcastChatMessage(
   });
 }
 
+async function recoverCrossInstanceGap(
+  matchId: string,
+  fromExclusive: number,
+  toExclusive: number,
+): Promise<void> {
+  if (!mongoose.Types.ObjectId.isValid(matchId)) return;
+  try {
+    const missingBalls = await Ball.find({
+      matchId: new mongoose.Types.ObjectId(matchId),
+      sequence: { $gt: fromExclusive, $lt: toExclusive },
+    })
+      .sort({ sequence: 1 })
+      .limit(REPLAY_CHUNK_SIZE)
+      .populate("striker", "displayName fullName role")
+      .populate("nonStriker", "displayName fullName role")
+      .populate("bowler", "displayName fullName role")
+      .populate("wicket.playerOut", "displayName fullName")
+      .populate("wicket.fielder", "displayName fullName");
+
+    const cycleId = getMatchCycleId(matchId);
+    for (const ball of missingBalls) {
+      deliverToLocalRoom(
+        matchId,
+        {
+          type: "ball",
+          replayed: true,
+          matchId,
+          ...(cycleId ? { cycleId } : {}),
+          seq: ball.sequence,
+          sequence: ball.sequence,
+          ball: formatBall(ball),
+        },
+        ball.sequence,
+      );
+    }
+  } catch (err) {
+    console.warn(
+      `[WS] Failed to recover cross-instance gap match=${matchId} (${fromExclusive + 1}..${toExclusive - 1}):`,
+      err instanceof Error ? err.message : err,
+    );
+  }
+}
+
 export function attachMatchWebSocket(
   httpServer: HttpServer,
   allowedOrigins?: string[],
 ): WebSocketServer {
   // Enable cross-instance Redis pub/sub fan-out if REDIS_URL is configured
   initRedis((envelope) => {
-    deliverToLocalRoom(envelope.matchId, envelope.payload, envelope.sequence);
+    const incomingSeq = envelope.sequence;
+    if (incomingSeq !== null) {
+      const prevSeq = lastSeenSeqByMatch.get(envelope.matchId) ?? 0;
+      if (prevSeq > 0 && incomingSeq > prevSeq + 1) {
+        console.warn(
+          `[Redis:sub] Sequence gap detected match=${envelope.matchId} prev=${prevSeq} got=${incomingSeq}; recovering from MongoDB.`,
+        );
+        void recoverCrossInstanceGap(envelope.matchId, prevSeq, incomingSeq).finally(() => {
+          deliverToLocalRoom(envelope.matchId, envelope.payload, incomingSeq);
+        });
+        lastSeenSeqByMatch.set(envelope.matchId, incomingSeq);
+        return;
+      }
+      if (incomingSeq > prevSeq) {
+        lastSeenSeqByMatch.set(envelope.matchId, incomingSeq);
+      }
+    }
+    deliverToLocalRoom(envelope.matchId, envelope.payload, incomingSeq);
   });
 
   const wss = new WebSocketServer({
@@ -326,8 +418,11 @@ export function attachMatchWebSocket(
       state: "synchronizing",
       buffer: [],
       bufferOverflow: false,
+      highWaterSequence: 0,
+      overflowFromSeq: null,
+      overflowToSeq: null,
     };
-    addClientToRoom(client);
+    const subscriptionReady = addClientToRoom(client);
 
     // Public read-only live stream: ignore incoming client frames safely
     ws.on("message", () => {
@@ -349,6 +444,10 @@ export function attachMatchWebSocket(
     });
 
     try {
+      // Step 2: Guarantee Redis pub/sub subscription is active BEFORE reading the replay boundary
+      await subscriptionReady;
+      if (ws.readyState !== WebSocket.OPEN) return;
+
       const matchObjectId = new mongoose.Types.ObjectId(matchId);
       const cycleId = getMatchCycleId(matchId);
 
@@ -363,15 +462,12 @@ export function attachMatchWebSocket(
 
       let lastSentSequence = since ?? latestSequence;
 
-      // Step 4: Send ALL missed events in ascending sequence order using chunked replay
-      if (since !== null && since < latestSequence) {
-        let cursorSeq = since;
-        let totalReplayed = 0;
-
-        while (true) {
+      const replayBallsRange = async (fromExclusive: number, toInclusive: number): Promise<number> => {
+        let cursorSeq = fromExclusive;
+        while (cursorSeq < toInclusive) {
           const chunk = await Ball.find({
             matchId: matchObjectId,
-            sequence: { $gt: cursorSeq },
+            sequence: { $gt: cursorSeq, $lte: toInclusive },
           })
             .sort({ sequence: 1 })
             .limit(REPLAY_CHUNK_SIZE)
@@ -381,21 +477,8 @@ export function attachMatchWebSocket(
             .populate("wicket.playerOut", "displayName fullName")
             .populate("wicket.fielder", "displayName fullName");
 
-          if (ws.readyState !== WebSocket.OPEN) return;
+          if (ws.readyState !== WebSocket.OPEN) return cursorSeq;
           if (chunk.length === 0) break;
-
-          if (totalReplayed + chunk.length > MAX_REPLAY_BALLS) {
-            client.buffer = [];
-            client.state = "live";
-            safeSend(ws, {
-              type: "resync_required",
-              matchId,
-              ...(cycleId ? { cycleId } : {}),
-              latestSequence,
-              reason: "replay_window_exceeded",
-            });
-            return;
-          }
 
           for (const ball of chunk) {
             safeSend(ws, {
@@ -408,13 +491,40 @@ export function attachMatchWebSocket(
               ball: formatBall(ball),
             });
             cursorSeq = ball.sequence;
-            if (ball.sequence > lastSentSequence) {
-              lastSentSequence = ball.sequence;
-            }
-            totalReplayed += 1;
           }
 
-          if (chunk.length < REPLAY_CHUNK_SIZE) break;
+          if (chunk.length < REPLAY_CHUNK_SIZE || cursorSeq >= toInclusive) break;
+
+          // Yield to the event loop between batches so large replays never starve live broadcasts
+          await new Promise<void>((resolve) => setImmediate(resolve));
+        }
+        return cursorSeq;
+      };
+
+      // Step 4: Send ALL missed events in ascending sequence order using unbounded paginated cursor replay
+      if (since !== null && since < latestSequence) {
+        const replayedTo = await replayBallsRange(since, latestSequence);
+        if (ws.readyState !== WebSocket.OPEN) return;
+        if (replayedTo > lastSentSequence) {
+          lastSentSequence = replayedTo;
+        }
+      }
+
+      // Step 4b: If the sync buffer overflowed while replaying, catch up from MongoDB using the tracked high-water sequence
+      let catchupPass = 0;
+      while (client.bufferOverflow && catchupPass < MAX_CATCHUP_PASSES) {
+        const targetHighWater = Math.max(client.highWaterSequence, client.overflowToSeq ?? 0);
+        client.bufferOverflow = false;
+        client.overflowFromSeq = null;
+        client.overflowToSeq = null;
+        catchupPass += 1;
+
+        if (targetHighWater > lastSentSequence) {
+          const caughtUpTo = await replayBallsRange(lastSentSequence, targetHighWater);
+          if (ws.readyState !== WebSocket.OPEN) return;
+          if (caughtUpTo > lastSentSequence) {
+            lastSentSequence = caughtUpTo;
+          }
         }
       }
 
@@ -425,6 +535,33 @@ export function attachMatchWebSocket(
 
       if (ws.readyState !== WebSocket.OPEN) return;
 
+      const reconciledHighWater = Math.max(
+        latestSequence,
+        lastSentSequence,
+        client.highWaterSequence,
+      );
+
+      // If still overflowing after max catch-up passes, report exact missing range for explicit client recovery
+      if (client.bufferOverflow) {
+        const missedFrom = client.overflowFromSeq ?? lastSentSequence + 1;
+        const missedTo = client.overflowToSeq ?? reconciledHighWater;
+        client.buffer = [];
+        client.bufferOverflow = false;
+        client.overflowFromSeq = null;
+        client.overflowToSeq = null;
+        client.state = "live";
+        safeSend(ws, {
+          type: "resync_required",
+          matchId,
+          ...(cycleId ? { cycleId } : {}),
+          missedFrom,
+          missedTo,
+          latestSequence: reconciledHighWater,
+          reason: "sync_buffer_overflow",
+        });
+        return;
+      }
+
       safeSend(ws, {
         type: "snapshot",
         matchId,
@@ -433,20 +570,7 @@ export function attachMatchWebSocket(
         innings: inningsList.map(formatInnings),
       });
 
-      // Step 6: Flush buffered live events in ascending sequence order (or request REST resync on overflow)
-      if (client.bufferOverflow) {
-        client.buffer = [];
-        client.bufferOverflow = false;
-        client.state = "live";
-        safeSend(ws, {
-          type: "resync_required",
-          matchId,
-          ...(cycleId ? { cycleId } : {}),
-          latestSequence: Math.max(latestSequence, lastSentSequence),
-          reason: "sync_buffer_overflow",
-        });
-        return;
-      }
+      // Step 6: Flush buffered live events in ascending sequence order
 
       const bufferedBalls = client.buffer
         .filter(
