@@ -9,6 +9,7 @@ export interface RuntimeSettings {
   defaultDemoIntervalMs: number;
   autoAdvanceDemoInnings: boolean;
   geminiCommentaryEnabled: boolean;
+  elevenLabsVoiceEnabled: boolean;
   geminiModel: string;
   geminiMaxRetries: number;
   geminiTimeoutMs: number;
@@ -22,6 +23,7 @@ const CACHE_TTL_MS = 10_000;
 
 function getDefaultSettings(): RuntimeSettings {
   const envEnabled = process.env.GEMINI_COMMENTARY_ENABLED?.trim().toLowerCase();
+  const voiceEnvEnabled = process.env.ELEVENLABS_ENABLED?.trim().toLowerCase();
   const maxRetriesRaw = Number.parseInt(process.env.GEMINI_COMMENTARY_MAX_RETRIES || "2", 10);
   const timeoutRaw = Number.parseInt(process.env.GEMINI_COMMENTARY_TIMEOUT_MS || "15000", 10);
 
@@ -33,6 +35,7 @@ function getDefaultSettings(): RuntimeSettings {
     defaultDemoIntervalMs: 2000,
     autoAdvanceDemoInnings: true,
     geminiCommentaryEnabled: envEnabled !== "false" && envEnabled !== "0",
+    elevenLabsVoiceEnabled: voiceEnvEnabled !== "false" && voiceEnvEnabled !== "0",
     geminiModel: process.env.GEMINI_MODEL?.trim() || "gemini-2.5-flash",
     geminiMaxRetries: Number.isFinite(maxRetriesRaw) ? Math.min(5, Math.max(0, maxRetriesRaw)) : 2,
     geminiTimeoutMs: Number.isFinite(timeoutRaw) ? Math.min(60000, Math.max(2000, timeoutRaw)) : 15000,
@@ -71,6 +74,10 @@ export function formatRuntimeSettings(
       doc.geminiCommentaryEnabled === undefined
         ? defaults.geminiCommentaryEnabled
         : Boolean(doc.geminiCommentaryEnabled),
+    elevenLabsVoiceEnabled:
+      doc.elevenLabsVoiceEnabled === undefined
+        ? defaults.elevenLabsVoiceEnabled
+        : Boolean(doc.elevenLabsVoiceEnabled),
     geminiModel:
       typeof doc.geminiModel === "string" && doc.geminiModel.trim()
         ? doc.geminiModel.trim()

@@ -12,6 +12,7 @@ interface PlatformSettings {
   defaultDemoIntervalMs: number;
   autoAdvanceDemoInnings: boolean;
   geminiCommentaryEnabled: boolean;
+  elevenLabsVoiceEnabled: boolean;
   geminiModel: string;
   geminiMaxRetries: number;
   geminiTimeoutMs: number;
@@ -56,6 +57,7 @@ export default function SettingsPage() {
         defaultDemoIntervalMs: Number(settings.defaultDemoIntervalMs),
         autoAdvanceDemoInnings: settings.autoAdvanceDemoInnings,
         geminiCommentaryEnabled: settings.geminiCommentaryEnabled,
+        elevenLabsVoiceEnabled: settings.elevenLabsVoiceEnabled,
         geminiModel: settings.geminiModel,
         geminiMaxRetries: Number(settings.geminiMaxRetries),
         geminiTimeoutMs: Number(settings.geminiTimeoutMs),
@@ -166,7 +168,7 @@ export default function SettingsPage() {
       <section className="rounded-xl border border-[#E2E8F0] bg-white p-6 space-y-5">
         <div className="flex items-center gap-2">
           <Sparkles className="h-4 w-4 text-[#6D28D9]" strokeWidth={2.25} />
-          <h3 className="text-sm font-extrabold text-[#111827]">Gemini AI Commentary</h3>
+          <h3 className="text-sm font-extrabold text-[#111827]">AI & Voice Commentary</h3>
         </div>
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
           <div>
@@ -212,17 +214,30 @@ export default function SettingsPage() {
             />
           </div>
         </div>
-        <label className="inline-flex items-center gap-2.5 text-sm font-semibold text-[#1E293B] cursor-pointer">
-          <input
-            type="checkbox"
-            checked={settings.geminiCommentaryEnabled}
-            onChange={(e) =>
-              setSettings({ ...settings, geminiCommentaryEnabled: e.target.checked })
-            }
-            className="h-4 w-4 rounded border-[#CBD5E1] text-[#6D28D9]"
-          />
-          Enable Gemini AI commentary generation
-        </label>
+        <div className="flex flex-wrap gap-6 pt-1">
+          <label className="inline-flex items-center gap-2.5 text-sm font-semibold text-[#1E293B] cursor-pointer">
+            <input
+              type="checkbox"
+              checked={settings.geminiCommentaryEnabled}
+              onChange={(e) =>
+                setSettings({ ...settings, geminiCommentaryEnabled: e.target.checked })
+              }
+              className="h-4 w-4 rounded border-[#CBD5E1] text-[#6D28D9]"
+            />
+            Enable Gemini AI commentary generation
+          </label>
+          <label className="inline-flex items-center gap-2.5 text-sm font-semibold text-[#1E293B] cursor-pointer">
+            <input
+              type="checkbox"
+              checked={settings.elevenLabsVoiceEnabled}
+              onChange={(e) =>
+                setSettings({ ...settings, elevenLabsVoiceEnabled: e.target.checked })
+              }
+              className="h-4 w-4 rounded border-[#CBD5E1] text-[#2563EB]"
+            />
+            Enable ElevenLabs voice commentary
+          </label>
+        </div>
       </section>
 
       <section className="rounded-xl border border-[#E2E8F0] bg-white p-6 space-y-5">

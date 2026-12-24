@@ -42,6 +42,10 @@ const appSettingsSchema = new Schema(
       type: Boolean,
       default: true,
     },
+    elevenLabsVoiceEnabled: {
+      type: Boolean,
+      default: true,
+    },
     geminiModel: {
       type: String,
       default: "gemini-2.5-flash",

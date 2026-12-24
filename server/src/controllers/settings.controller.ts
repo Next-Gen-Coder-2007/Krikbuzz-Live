@@ -16,6 +16,7 @@ const updateSettingsSchema = z.object({
   defaultDemoIntervalMs: z.number().int().min(2000).max(10000).optional(),
   autoAdvanceDemoInnings: z.boolean().optional(),
   geminiCommentaryEnabled: z.boolean().optional(),
+  elevenLabsVoiceEnabled: z.boolean().optional(),
   geminiModel: z.string().trim().min(2).max(80).optional(),
   geminiMaxRetries: z.number().int().min(0).max(5).optional(),
   geminiTimeoutMs: z.number().int().min(2000).max(60000).optional(),
@@ -34,6 +35,8 @@ export const getPublicSettings: RequestHandler = async (_req, res) => {
       allowRegistrations: settings.allowRegistrations,
       chatEnabled: settings.chatEnabled,
       maxMessageLength: settings.maxMessageLength,
+      geminiCommentaryEnabled: settings.geminiCommentaryEnabled,
+      elevenLabsVoiceEnabled: settings.elevenLabsVoiceEnabled,
     });
   } catch (err) {
     console.error("Failed to fetch public settings:", err);

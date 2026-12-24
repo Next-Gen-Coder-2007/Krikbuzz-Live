@@ -1,4 +1,5 @@
 import type { CommentaryType } from "./commentary.types.js";
+import { getCachedRuntimeSettings } from "./settings.service.js";
 
 export interface ElevenLabsVoiceSettings {
   stability: number;
@@ -47,6 +48,7 @@ const metrics: ElevenLabsMetrics = {
 };
 
 export function isElevenLabsConfigured(): boolean {
+  if (!getCachedRuntimeSettings().elevenLabsVoiceEnabled) return false;
   const flag = process.env.ELEVENLABS_ENABLED?.trim().toLowerCase();
   if (flag === "false" || flag === "0") return false;
   return Boolean(process.env.ELEVENLABS_API_KEY?.trim());
