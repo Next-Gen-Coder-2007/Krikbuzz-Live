@@ -26,6 +26,7 @@ import {
 import {
   deleteCommentaryForMatch,
   scheduleBallCommentary,
+  scheduleMatchResultWrapUp,
 } from "./commentary.service.js";
 import { handleBallCommittedForPredictions } from "./prediction.service.js";
 import {
@@ -492,22 +493,11 @@ async function runTick(adminUserId: string): Promise<void> {
         return;
       }
 
-      // If simulating a user-selected real match, stop cleanly so real history is never overwritten
-      if (state.isCustomMatch) {
-        stopDemoSimulator();
-        state.lastError = null;
-        return;
-      }
-
-      // Always-live demo loop: pause briefly so fans can view the Winner Banner,
-      // then preserve the completed match permanently and start a fresh demo match.
-      if (state.pendingResetTicks < 3) {
-        state.pendingResetTicks += 1;
-        return;
-      }
+      // Match finished: stop the simulator cleanly and preserve the completed match overview
+      // (never auto-create another demo match).
+      stopDemoSimulator();
       state.pendingResetTicks = 0;
-      const freshMatchId = await createFreshDemoMatch(adminUserId);
-      await startNextDemoInnings(freshMatchId, 1);
+      state.lastError = null;
       return;
     }
 
@@ -579,13 +569,11 @@ async function runTick(adminUserId: string): Promise<void> {
       broadcastBallRecorded(matchId, result.ball, result.innings);
       if ("matchCompleted" in result && result.matchCompleted && result.matchResult) {
         broadcastMatchCompleted(matchId, result.matchResult);
-        if (state.isCustomMatch) {
-          // Stop cleanly for user-selected real matches
-          stopDemoSimulator();
-        } else {
-          // Keep always-live demo simulator running; pause 3 ticks before starting a fresh match
-          state.pendingResetTicks = 0;
-        }
+        // Generate Match Overview + Winner + Prediction Leaderboard recap & ElevenLabs audio
+        scheduleMatchResultWrapUp(matchId, result.matchResult);
+        // Stop simulator cleanly when match completes (never auto-start another demo match)
+        stopDemoSimulator();
+        state.pendingResetTicks = 0;
       }
       scheduleBallCommentary(matchId, result.ball, result.innings);
       void handleBallCommittedForPredictions(matchId, result.ball);
