@@ -1,11 +1,28 @@
 # Krikbuzz Live — API Endpoints & WebSocket Protocol
 
-Complete REST & WebSocket contract verified directly against `server/src/routes/*.ts` and `server/src/websocket/matchSocket.ts`.
+Complete REST & WebSocket contract verified directly against `server/src/routes/*.ts`, `server/src/controllers/*.ts`, and `server/src/websocket/matchSocket.ts`.
 
 - **Base URL:** `http://localhost:5000/api`
 - **WebSocket URL:** `ws://localhost:5000/ws?matchId=<id|demo>&since=<seq>`
-- **Auth:** JWT sent via **`HttpOnly` cookie (`token`)** *(default for web)* **or** `Authorization: Bearer <token>` header.
-- **Maintenance Mode:** When enabled in Admin Settings, non-admin API traffic returns **`503`**. `/api/health`, `/api/auth`, `/api/settings/public`, and admin JWTs always remain accessible.
+- **Auth:** JWT sent via **`HttpOnly` cookie (`token`)** *(default for web, `withCredentials: true`)* **or** `Authorization: Bearer <token>` header.
+- **Maintenance Mode:** When enabled in Admin Settings, non-admin API traffic returns **`503 Service Unavailable`**. `/api/health`, `/api/auth`, `/api/settings/public`, and admin JWTs always remain accessible.
+
+### Standard Error Response Format
+```json
+{
+  "message": "Human-readable error description",
+  "errors": [{ "field": "email", "message": "Invalid email address" }]
+}
+```
+| HTTP Code | Typical Cause |
+|---|---|
+| `400` | Validation error, invalid `ObjectId`, or illegal lifecycle transition |
+| `401` | Missing, expired, or invalid JWT |
+| `403` | Authenticated non-admin calling an Admin endpoint, or signup disabled |
+| `404` | Resource not found |
+| `409` | Conflict (duplicate unique key, stale `expectedSequence`, or locked over) |
+| `429` | Rate limit exceeded (`authRateLimiter`, `apiRateLimiter`, or chat Lua limiter) |
+| `503` | Maintenance mode enabled (non-admin) or external dependency unavailable |
 
 ---
 
@@ -14,7 +31,7 @@ Complete REST & WebSocket contract verified directly against `server/src/routes/
 | Method | Path | Auth | Description |
 |---|---|---|---|
 | `GET` | `/api/health` | Public | Lightweight liveness check (`{ status: "ok" }`). |
-| `GET` | `/api/health/ready` | Public | Deep readiness: MongoDB status, WebSocket stats (`totalConnections`, `activeRooms`, `maxBufferedBytes`, `slowClientDisconnects`), Redis metrics (`ready`, `publishFailures`, `subscribeFailures`), Gemini/ElevenLabs status, and commentary queue stats. |
+| `GET` | `/api/health/ready` | Public | Deep readiness: MongoDB status, WebSocket stats (`totalConnections`, `activeRooms`, `maxBufferedBytes`, `slowClientDisconnects`), Redis Pub/Sub metrics (`ready`, `publishFailures`, `subscribeFailures`), Gemini/ElevenLabs status, commentary queue stats, and live **BullMQ queue counts** (`waiting`, `active`, `completed`, `failed`, `delayed`). |
 
 ---
 
@@ -34,7 +51,35 @@ Complete REST & WebSocket contract verified directly against `server/src/routes/
 | Method | Path | Auth | Description |
 |---|---|---|---|
 | `GET` | `/api/admin` | Admin | Verifies admin access and returns current admin session payload. |
-| `GET` | `/api/admin/stats` | Admin | Aggregated dashboard & analytics stats (users, teams, players, matches, balls, commentary, moderation, WebSocket, Gemini). |
+| `GET` | `/api/admin/stats` | Admin | Aggregated analytics payload powering **Admin → Analytics**: users, teams, players, matches, balls, commentary, moderation, WebSocket, Gemini, **ElevenLabs TTS metrics**, and live **BullMQ queue counts** (`krikbuzz-commentary`, `krikbuzz-audio`, `krikbuzz-match-summary`). |
+
+<details>
+<summary>Example <code>system.bullmq</code> & <code>system.elevenlabs</code> fragment in <code>GET /api/admin/stats</code></summary>
+
+```json
+{
+  "system": {
+    "elevenlabs": {
+      "enabled": true,
+      "configured": true,
+      "queueSize": 0,
+      "inFlight": 0,
+      "cacheSize": 4,
+      "synthesizedCount": 12,
+      "failedCount": 0
+    },
+    "bullmq": {
+      "enabled": true,
+      "queues": {
+        "commentary": { "waiting": 0, "active": 0, "completed": 14, "failed": 0, "delayed": 0 },
+        "audio": { "waiting": 0, "active": 0, "completed": 6, "failed": 0, "delayed": 0 },
+        "matchSummary": { "waiting": 0, "active": 0, "completed": 1, "failed": 0, "delayed": 0 }
+      }
+    }
+  }
+}
+```
+</details>
 
 ---
 
@@ -43,8 +88,8 @@ Complete REST & WebSocket contract verified directly against `server/src/routes/
 | Method | Path | Auth | Description |
 |---|---|---|---|
 | `GET` | `/api/settings/public` | Public | Returns non-sensitive runtime flags: `platformName`, `supportEmail`, `maintenanceMode`, `allowRegistrations`, `chatEnabled`, `maxMessageLength`, `geminiCommentaryEnabled`, `elevenLabsVoiceEnabled`. |
-| `GET` | `/api/settings` | Admin | Returns full `AppSettings` document (excluding env/secrets). |
-| `PATCH` | `/api/settings` | Admin | Updates runtime settings and refreshes the in-memory cache immediately. |
+| `GET` | `/api/settings` | Admin | Returns full `AppSettings` document (never exposes `.env` secrets). |
+| `PATCH` | `/api/settings` | Admin | Updates runtime settings and refreshes the 10s TTL in-memory cache immediately. |
 
 ---
 
@@ -54,7 +99,7 @@ Complete REST & WebSocket contract verified directly against `server/src/routes/
 |---|---|---|---|
 | `GET` | `/api/users` | Admin | Lists users with search, role filtering, and pagination. |
 | `GET` | `/api/users/:id` | Admin | Fetches a single user by ID. |
-| `POST` | `/api/users` | Admin | Creates a new user (fan or admin). |
+| `POST` | `/api/users` | Admin | Creates a new user (`fan` or `admin`). |
 | `PATCH` | `/api/users/:id` | Admin | Updates user name, email, role, or password. |
 | `DELETE` | `/api/users/:id` | Admin | Deletes a user account. |
 
@@ -67,7 +112,7 @@ Complete REST & WebSocket contract verified directly against `server/src/routes/
 | `GET` | `/api/teams` | Admin | Lists teams with search/filters. |
 | `GET` | `/api/teams/:id` | Admin | Fetches a single team by ID. |
 | `GET` | `/api/teams/:id/stats` | Admin | Aggregated team statistics (matches played, wins, losses, ties, runs, wickets). |
-| `POST` | `/api/teams` | Admin | Creates a team (international/domestic, gender, country/state/city, logo). |
+| `POST` | `/api/teams` | Admin | Creates a team (`international`/`domestic`, gender, country/state/city, logo). |
 | `PATCH` | `/api/teams/:id` | Admin | Updates team details. |
 | `DELETE` | `/api/teams/:id` | Admin | Deletes a team. |
 
@@ -118,7 +163,7 @@ Complete REST & WebSocket contract verified directly against `server/src/routes/
 | `GET` | `/api/matches/:matchId/balls` | Auth | Returns ball history. Supports **sequence replay** (`?since=<int>`, ascending, unlimited) or pagination (`?limit=&order=`). Supports `demo` alias. |
 | `GET` | `/api/matches/:matchId/scorecard` | Auth | Full computed match scorecard (batting, bowling, extras, fall of wickets, result). |
 | `POST` | `/api/matches/:matchId/innings` | Admin | Starts an innings atomically (validates team alternation, max innings, striker/non-striker/bowler). |
-| `POST` | `/api/matches/:matchId/innings/:inningsNumber/balls` | Admin | Records one delivery inside a MongoDB transaction (`OverLock` + `Ball` + `Innings` + `Match`). Supports `expectedSequence` concurrency guard & broadcasts via WebSocket post-commit. |
+| `POST` | `/api/matches/:matchId/innings/:inningsNumber/balls` | Admin | Records one delivery inside a MongoDB transaction (`OverLock` + `Ball` + `Innings` + `Match`). Supports `expectedSequence` concurrency guard; broadcasts via WebSocket & enqueues BullMQ commentary post-commit. |
 | `PATCH` | `/api/matches/:matchId/innings/:inningsNumber/batter` | Admin | Sets the incoming batter after a wicket (atomic validation). |
 | `PATCH` | `/api/matches/:matchId/innings/:inningsNumber/bowler` | Admin | Sets the next bowler (enforces quota & no consecutive overs). |
 | `PATCH` | `/api/matches/:matchId/innings/:inningsNumber/complete` | Admin | Manually completes an innings (and transitions match if final innings). |
@@ -132,7 +177,7 @@ Complete REST & WebSocket contract verified directly against `server/src/routes/
 | `GET` | `/api/matches/:matchId/commentary` | Auth | Paginated chronological commentary (`?inningsNumber=`, `?type=`, `?page=`, `?limit=`). |
 | `GET` | `/api/matches/:matchId/commentary/result-audio` | Auth | Streams ElevenLabs HD `audio/mpeg` for the final Match Wrap-Up (winner, scores, top performers, prediction leaderboard). Generates on-demand if missing/uncached. |
 | `GET` | `/api/matches/:matchId/commentary/:commentaryId/audio` | Auth | Streams a cached ElevenLabs HD `audio/mpeg` clip for a specific commentary item. |
-| `GET` | `/api/matches/:matchId/commentary/status` | Admin | Returns live Gemini, ElevenLabs, and commentary queue metrics. |
+| `GET` | `/api/matches/:matchId/commentary/status` | Admin | Returns live Gemini, ElevenLabs, in-memory queue stats, and **BullMQ queue counts**. |
 
 ---
 

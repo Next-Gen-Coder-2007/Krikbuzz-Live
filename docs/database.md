@@ -1,10 +1,10 @@
-# Krikbuzz Live — Database Schema & Integrity
+# Krikbuzz Live — Database, Redis Keys & Integrity
 
-Verified against all 11 Mongoose models under `server/src/models/*.ts`.
+Verified against all 11 Mongoose models under `server/src/models/*.ts`, Redis utilities in `server/src/config/redis.ts`, and BullMQ queues in `server/src/queues/bullmq.ts`.
 
 ---
 
-## 1. Entity-Relationship Diagram
+## 1. MongoDB Entity-Relationship Diagram
 
 ```mermaid
 erDiagram
@@ -32,7 +32,7 @@ erDiagram
 
 ---
 
-## 2. Collection Schemas & Indexes
+## 2. MongoDB Collection Schemas & Indexes
 
 ### 2.1 `users` (`user.model.ts`)
 | Field | Type | Constraints |
@@ -181,9 +181,23 @@ Singleton global configuration document (`key: "global"`, unique):
 
 ---
 
-## 3. Data Integrity & Transaction Guarantees
+## 3. Redis Keyspace & Ephemeral State
+
+| Key / Channel Pattern | Subsystem | Purpose / TTL |
+|---|---|---|
+| `krikbuzz:match:<matchId>` | Redis Pub/Sub | Cross-instance fan-out channel for ball, commentary, audio, chat, and prediction events |
+| `krikbuzz:rl:chat:<matchKey>:<userId>` | Atomic Lua Rate Limiter | Fixed-window chat rate limit counter (`5 msgs / 10s`) |
+| `krikbuzz:lock:demo-simulator` | Leader Election Lease | Ensures only one instance runs the demo match simulator (`15s` TTL, renewed by owner) |
+| `bull:krikbuzz-commentary:*` | BullMQ Queue | Commentary job queue, priorities, dedup IDs (`600s` completed / `3600s` failed) |
+| `bull:krikbuzz-audio:*` | BullMQ Queue | ElevenLabs HD audio job queue (`600s` completed / `3600s` failed) |
+| `bull:krikbuzz-match-summary:*` | BullMQ Queue | Delayed post-match wrap-up job queue (`600s` completed / `3600s` failed) |
+
+---
+
+## 4. Data Integrity & Transaction Guarantees
 1. **Unique match-wide ball sequence:** `{ matchId: 1, sequence: 1 }` prevents duplicate deliveries under concurrent admin scoring.
 2. **Idempotency key:** Retrying a delivery request replays cleanly without mutating the score twice.
-3. **Post-commit broadcasting:** WebSocket events, Gemini jobs, and ElevenLabs synthesis **never** fire before MongoDB commits.
+3. **Post-commit broadcasting:** WebSocket events, BullMQ commentary jobs, and ElevenLabs synthesis **never** fire before MongoDB commits.
 4. **Atomic OverLock:** Predictions and first-ball scoring write to the same `overlocks` document inside transactions so no prediction can slip past the first ball of an over.
 5. **Lifecycle locking:** Once scoring begins, teams/format/Playing XI are immutable. Once a match is completed, it cannot be reopened and any lingering `in_progress` innings / `open` predictions are closed automatically.
+6. **BullMQ Deduplication:** Deterministic `jobId` keys prevent duplicate Gemini or ElevenLabs jobs even across retries or concurrent workers.
