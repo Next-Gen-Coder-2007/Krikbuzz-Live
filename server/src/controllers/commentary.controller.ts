@@ -3,6 +3,7 @@ import mongoose from "mongoose";
 import { z } from "zod";
 import { Commentary } from "../models/commentary.model.js";
 import { getCommentaryQueueStats } from "../services/commentary.queue.js";
+import { getBullMQMetrics } from "../queues/bullmq.js";
 import {
   generateMatchResultWrapUp,
   listMatchCommentary,
@@ -148,10 +149,12 @@ export const getMatchResultAudio: RequestHandler = async (req, res) => {
   }
 };
 
-export const getCommentaryStatus: RequestHandler = (_req, res) => {
+export const getCommentaryStatus: RequestHandler = async (_req, res) => {
+  const bullmq = await getBullMQMetrics();
   res.status(200).json({
     gemini: getGeminiMetrics(),
     elevenlabs: getElevenLabsMetrics(),
+    bullmq,
     queue: getCommentaryQueueStats(),
   });
 };

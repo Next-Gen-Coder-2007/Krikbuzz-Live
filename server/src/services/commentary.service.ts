@@ -9,6 +9,12 @@ import {
 } from "../websocket/matchSocket.js";
 import { clearMatchCommentaryQueue, enqueueCommentaryJob } from "./commentary.queue.js";
 import { scheduleCommentaryAudio } from "./commentaryAudio.queue.js";
+import {
+  enqueueBullMQCommentary,
+  enqueueBullMQMatchSummary,
+  isBullMQEnabled,
+  type CommentaryJobData,
+} from "../queues/bullmq.js";
 import type {
   CommentaryEventContext,
   CommentaryType,
@@ -173,8 +179,22 @@ export async function generateMatchResultWrapUp(
 }
 
 /**
+ * Worker-compatible match wrap-up job runner (reused by both BullMQ worker and fallback).
+ */
+export async function runMatchResultWrapUpJob(
+  matchId: string,
+  result: { summary?: string; endReason?: string | null } & Record<string, unknown>,
+): Promise<void> {
+  const formatted = await generateMatchResultWrapUp(matchId, result);
+  if (formatted) {
+    scheduleCommentaryAudio(matchId, formatted);
+  }
+}
+
+/**
  * Generates and broadcasts a rich Match Overview + Winner + Prediction Leaderboard recap
  * as a MATCH_RESULT commentary item, and synthesizes ElevenLabs HD audio asynchronously.
+ * Dispatches to BullMQ delayed job when Redis is enabled so final-over predictions finish scoring first.
  */
 export function scheduleMatchResultWrapUp(
   matchId: string,
@@ -182,21 +202,31 @@ export function scheduleMatchResultWrapUp(
 ): void {
   if (!mongoose.Types.ObjectId.isValid(matchId)) return;
 
-  // Delay slightly so the final over's predictions finish scoring before reading the leaderboard
+  if (isBullMQEnabled()) {
+    void enqueueBullMQMatchSummary(
+      { matchId, result, enqueuedAt: Date.now() },
+      1500,
+    ).catch((err) => {
+      console.warn(
+        `[BullMQ:match-summary] Failed to enqueue wrap-up for ${matchId}; running fallback:`,
+        err instanceof Error ? err.message : err,
+      );
+      const timer = setTimeout(() => {
+        void runMatchResultWrapUpJob(matchId, result).catch(() => {});
+      }, 1500);
+      timer.unref?.();
+    });
+    return;
+  }
+
+  // Fallback when Redis/BullMQ is disabled
   const timer = setTimeout(() => {
-    void (async () => {
-      try {
-        const formatted = await generateMatchResultWrapUp(matchId, result);
-        if (formatted) {
-          scheduleCommentaryAudio(matchId, formatted);
-        }
-      } catch (err) {
-        console.warn(
-          `[Commentary] Failed to generate match wrap-up for ${matchId}:`,
-          err instanceof Error ? err.message : err,
-        );
-      }
-    })();
+    void runMatchResultWrapUpJob(matchId, result).catch((err) => {
+      console.warn(
+        `[Commentary] Failed to generate match wrap-up for ${matchId}:`,
+        err instanceof Error ? err.message : err,
+      );
+    });
   }, 1500);
 
   timer.unref?.();
@@ -346,6 +376,95 @@ async function processCommentaryJob(ctx: CommentaryEventContext): Promise<void> 
   }
 }
 
+/**
+ * Worker-compatible ball commentary job runner (reused by both BullMQ worker and fallback).
+ */
+export async function runBallCommentaryJob(data: CommentaryJobData): Promise<void> {
+  const { matchId, eventSequence: sequence, type, cycleId, ball, innings } = data;
+  const matchObjectId = new mongoose.Types.ObjectId(matchId);
+  const [match, recentBalls] = await Promise.all([
+    Match.findById(matchObjectId)
+      .select("format venue teams")
+      .populate("teams", "name shortName")
+      .lean(),
+    Ball.find({ matchId: matchObjectId, sequence: { $lt: sequence } })
+      .sort({ sequence: -1 })
+      .limit(6)
+      .select("over ballInOver totalRuns wicket.isWicket extras.type")
+      .lean(),
+  ]);
+
+  if (!match) return;
+
+  const battingTeamId = String(
+    typeof innings.battingTeam === "object" && innings.battingTeam !== null
+      ? (innings.battingTeam as { _id?: unknown })._id ?? ""
+      : innings.battingTeam ?? "",
+  );
+  const teams =
+    (match.teams as unknown as {
+      _id: mongoose.Types.ObjectId;
+      name: string;
+      shortName: string;
+    }[]) ?? [];
+  const battingTeamDoc = teams.find((t) => t._id.toString() === battingTeamId) ?? teams[0];
+  const bowlingTeamDoc =
+    teams.find((t) => t._id.toString() !== battingTeamDoc?._id.toString()) ?? teams[1];
+
+  const extras = (ball.extras as { type?: string; total?: number } | undefined) ?? {};
+  const wicket =
+    (ball.wicket as
+      | { isWicket?: boolean; kind?: string; playerOut?: unknown; fielder?: unknown }
+      | undefined) ?? {};
+
+  const ctx: CommentaryEventContext = {
+    matchId,
+    cycleId,
+    format: match.format as "T20" | "ODI" | "TEST",
+    venue: match.venue,
+    inningsNumber: Number(innings.inningsNumber ?? ball.inningsNumber ?? 1),
+    over: Number(ball.over ?? 0),
+    ball: Number(ball.ballInOver ?? 0),
+    eventSequence: sequence,
+    type,
+    battingTeam: battingTeamDoc?.name ?? "Batting Team",
+    bowlingTeam: bowlingTeamDoc?.name ?? "Bowling Team",
+    striker: resolveName(ball.striker, "Batter"),
+    nonStriker: resolveName(ball.nonStriker, "Non-striker"),
+    bowler: resolveName(ball.bowler, "Bowler"),
+    runsOffBat: Number(ball.runsOffBat ?? 0),
+    totalRunsOnBall: Number(ball.totalRuns ?? 0),
+    extraType: extras.type ?? "none",
+    extraRuns: Number(extras.total ?? 0),
+    isBoundary: Boolean(ball.isBoundary),
+    boundaryType: (ball.boundaryType as "none" | "four" | "six") ?? "none",
+    isWicket: Boolean(wicket.isWicket),
+    wicketKind: wicket.kind,
+    playerOut: wicket.playerOut ? resolveName(wicket.playerOut, "Batter") : undefined,
+    fielder: wicket.fielder ? resolveName(wicket.fielder, "Fielder") : undefined,
+    score: Number(innings.totalRuns ?? 0),
+    wickets: Number(innings.wickets ?? 0),
+    overs: String(innings.overs ?? "0.0"),
+    maxOvers: typeof innings.maxOvers === "number" ? innings.maxOvers : null,
+    runRate: Number(innings.runRate ?? 0),
+    target: typeof innings.target === "number" ? innings.target : null,
+    requiredRunRate:
+      typeof innings.requiredRunRate === "number" ? innings.requiredRunRate : null,
+    overCompleted: Boolean(ball.overCompleted),
+    inningsCompleted: Boolean(ball.inningsCompleted),
+    endReason: typeof innings.endReason === "string" ? innings.endReason : null,
+    recentBalls: recentBalls.map((rb) => ({
+      over: rb.over,
+      ball: rb.ballInOver,
+      runs: rb.totalRuns,
+      isWicket: Boolean(rb.wicket?.isWicket),
+      extraType: rb.extras?.type ?? "none",
+    })),
+  };
+
+  await processCommentaryJob(ctx);
+}
+
 export function scheduleBallCommentary(
   matchId: string,
   ball: Record<string, unknown>,
@@ -362,7 +481,15 @@ export function scheduleBallCommentary(
   });
 
   const cycleId = getMatchCycleId(matchId);
-  const jobKey = `${matchId}:${cycleId ?? "default"}:${sequence}:${type}`;
+  const jobData: CommentaryJobData = {
+    matchId,
+    eventSequence: sequence,
+    type,
+    cycleId,
+    ball,
+    innings,
+    enqueuedAt: Date.now(),
+  };
 
   const priorityMap: Record<CommentaryType, number> = {
     WICKET_ANNOUNCEMENT: 100,
@@ -375,85 +502,38 @@ export function scheduleBallCommentary(
     BALL_COMMENTARY: 20,
   };
   const jobPriority = priorityMap[type] ?? 20;
+  const jobKey = `${matchId}:${cycleId ?? "default"}:${sequence}:${type}`;
 
-  enqueueCommentaryJob(jobKey, matchId, async () => {
-    try {
-      const matchObjectId = new mongoose.Types.ObjectId(matchId);
-      const [match, recentBalls] = await Promise.all([
-        Match.findById(matchObjectId)
-          .select("format venue teams")
-          .populate("teams", "name shortName")
-          .lean(),
-        Ball.find({ matchId: matchObjectId, sequence: { $lt: sequence } })
-          .sort({ sequence: -1 })
-          .limit(6)
-          .select("over ballInOver totalRuns wicket.isWicket extras.type")
-          .lean(),
-      ]);
-
-      if (!match) return;
-
-      const battingTeamId = String(
-        typeof innings.battingTeam === "object" && innings.battingTeam !== null
-          ? (innings.battingTeam as { _id?: unknown })._id ?? ""
-          : innings.battingTeam ?? "",
+  if (isBullMQEnabled()) {
+    void enqueueBullMQCommentary(jobData).catch((err) => {
+      console.warn(
+        `[BullMQ:commentary] Failed to enqueue seq=${sequence}; using fallback:`,
+        err instanceof Error ? err.message : err,
       );
-      const teams = (match.teams as unknown as { _id: mongoose.Types.ObjectId; name: string; shortName: string }[]) ?? [];
-      const battingTeamDoc = teams.find((t) => t._id.toString() === battingTeamId) ?? teams[0];
-      const bowlingTeamDoc = teams.find((t) => t._id.toString() !== battingTeamDoc?._id.toString()) ?? teams[1];
-
-      const extras = (ball.extras as { type?: string; total?: number } | undefined) ?? {};
-      const wicket = (ball.wicket as { isWicket?: boolean; kind?: string; playerOut?: unknown; fielder?: unknown } | undefined) ?? {};
-
-      const ctx: CommentaryEventContext = {
+      enqueueCommentaryJob(
+        jobKey,
         matchId,
-        cycleId,
-        format: match.format as "T20" | "ODI" | "TEST",
-        venue: match.venue,
-        inningsNumber: Number(innings.inningsNumber ?? ball.inningsNumber ?? 1),
-        over: Number(ball.over ?? 0),
-        ball: Number(ball.ballInOver ?? 0),
-        eventSequence: sequence,
-        type,
-        battingTeam: battingTeamDoc?.name ?? "Batting Team",
-        bowlingTeam: bowlingTeamDoc?.name ?? "Bowling Team",
-        striker: resolveName(ball.striker, "Batter"),
-        nonStriker: resolveName(ball.nonStriker, "Non-striker"),
-        bowler: resolveName(ball.bowler, "Bowler"),
-        runsOffBat: Number(ball.runsOffBat ?? 0),
-        totalRunsOnBall: Number(ball.totalRuns ?? 0),
-        extraType: extras.type ?? "none",
-        extraRuns: Number(extras.total ?? 0),
-        isBoundary: Boolean(ball.isBoundary),
-        boundaryType: (ball.boundaryType as "none" | "four" | "six") ?? "none",
-        isWicket: Boolean(wicket.isWicket),
-        wicketKind: wicket.kind,
-        playerOut: wicket.playerOut ? resolveName(wicket.playerOut, "Batter") : undefined,
-        fielder: wicket.fielder ? resolveName(wicket.fielder, "Fielder") : undefined,
-        score: Number(innings.totalRuns ?? 0),
-        wickets: Number(innings.wickets ?? 0),
-        overs: String(innings.overs ?? "0.0"),
-        maxOvers: typeof innings.maxOvers === "number" ? innings.maxOvers : null,
-        runRate: Number(innings.runRate ?? 0),
-        target: typeof innings.target === "number" ? innings.target : null,
-        requiredRunRate: typeof innings.requiredRunRate === "number" ? innings.requiredRunRate : null,
-        overCompleted: Boolean(ball.overCompleted),
-        inningsCompleted: Boolean(ball.inningsCompleted),
-        endReason: typeof innings.endReason === "string" ? innings.endReason : null,
-        recentBalls: recentBalls.map((rb) => ({
-          over: rb.over,
-          ball: rb.ballInOver,
-          runs: rb.totalRuns,
-          isWicket: Boolean(rb.wicket?.isWicket),
-          extraType: rb.extras?.type ?? "none",
-        })),
-      };
+        async () => {
+          await runBallCommentaryJob(jobData);
+        },
+        jobPriority,
+      );
+    });
+    return;
+  }
 
-      await processCommentaryJob(ctx);
-    } catch (err) {
-      console.error("Commentary job error:", err instanceof Error ? err.message : err);
-    }
-  }, jobPriority);
+  enqueueCommentaryJob(
+    jobKey,
+    matchId,
+    async () => {
+      try {
+        await runBallCommentaryJob(jobData);
+      } catch (err) {
+        console.error("Commentary job error:", err instanceof Error ? err.message : err);
+      }
+    },
+    jobPriority,
+  );
 }
 
 export async function listMatchCommentary(

@@ -2,6 +2,11 @@ import {
   broadcastCommentaryAudioReady,
   getMatchCycleId,
 } from "../websocket/matchSocket.js";
+import {
+  enqueueBullMQAudio,
+  isBullMQEnabled,
+  type AudioJobData,
+} from "../queues/bullmq.js";
 import type { CommentaryType, FormattedCommentary } from "./commentary.types.js";
 import {
   isElevenLabsConfigured,
@@ -43,12 +48,61 @@ interface AudioJob {
 
 const MAX_CONCURRENCY = 2;
 const MAX_PENDING_JOBS = 4;
-const JOB_TTL_MS = 18_000;
+const JOB_TTL_MS = 25_000;
 
 const pendingJobs: AudioJob[] = [];
 const seenIds = new Set<string>();
 const latestSeqByMatch = new Map<string, number>();
 let activeCount = 0;
+
+/**
+ * Worker-compatible ElevenLabs TTS job runner (shared by BullMQ worker and fallback queue).
+ */
+export async function runCommentaryAudioJob(data: AudioJobData): Promise<void> {
+  if (!isElevenLabsConfigured()) return;
+
+  const { matchId, commentary, cycleId, priority, enqueuedAt } = data;
+  if (Date.now() - enqueuedAt > JOB_TTL_MS && priority < 90) {
+    recordDroppedStaleAudio();
+    return;
+  }
+
+  const currentCycle = getMatchCycleId(matchId);
+  if (cycleId && currentCycle && cycleId !== currentCycle) {
+    recordDroppedStaleAudio();
+    return;
+  }
+
+  const clip = await synthesizeCommentaryAudio({
+    commentaryId: commentary.id,
+    matchId,
+    eventSequence: commentary.eventSequence,
+    type: commentary.type,
+    text: commentary.commentary,
+  });
+
+  // Re-check staleness after TTS latency so outdated audio is never broadcast
+  const latestSeq = latestSeqByMatch.get(matchId) ?? 0;
+  const afterCycle = getMatchCycleId(matchId);
+  if (cycleId && afterCycle && cycleId !== afterCycle) {
+    recordDroppedStaleAudio();
+    return;
+  }
+  if (priority < 80 && latestSeq > 0 && latestSeq - commentary.eventSequence > 3) {
+    recordDroppedStaleAudio();
+    return;
+  }
+
+  broadcastCommentaryAudioReady(matchId, {
+    commentaryId: clip.commentaryId,
+    eventSequence: clip.eventSequence,
+    type: commentary.type,
+    priority,
+    audioUrl: `/matches/${matchId}/commentary/${clip.commentaryId}/audio`,
+    generatedBy: "elevenlabs",
+    createdAt: new Date(clip.createdAt).toISOString(),
+  });
+}
 
 function pruneJobs(): void {
   const now = Date.now();
@@ -64,65 +118,49 @@ function pruneJobs(): void {
   }
 }
 
-function pumpQueue(): void {
+function pumpFallbackQueue(): void {
   pruneJobs();
 
   while (activeCount < MAX_CONCURRENCY && pendingJobs.length > 0) {
     const job = pendingJobs.shift()!;
     activeCount += 1;
 
-    void (async () => {
-      try {
-        const currentCycle = getMatchCycleId(job.matchId);
-        if (job.cycleId && currentCycle && job.cycleId !== currentCycle) {
-          recordDroppedStaleAudio();
-          return;
-        }
-
-        const clip = await synthesizeCommentaryAudio({
-          commentaryId: job.commentaryId,
-          matchId: job.matchId,
-          eventSequence: job.eventSequence,
-          type: job.type,
-          text: job.text,
-        });
-
-        // Re-check staleness after TTS latency so outdated audio is never broadcast
-        const latestSeq = latestSeqByMatch.get(job.matchId) ?? 0;
-        const afterCycle = getMatchCycleId(job.matchId);
-        if (job.cycleId && afterCycle && job.cycleId !== afterCycle) {
-          recordDroppedStaleAudio();
-          return;
-        }
-        if (job.priority < 80 && latestSeq - job.eventSequence > 2) {
-          recordDroppedStaleAudio();
-          return;
-        }
-
-        broadcastCommentaryAudioReady(job.matchId, {
-          commentaryId: clip.commentaryId,
-          eventSequence: clip.eventSequence,
-          type: job.type,
-          priority: job.priority,
-          audioUrl: `/matches/${job.matchId}/commentary/${clip.commentaryId}/audio`,
-          generatedBy: "elevenlabs",
-          createdAt: new Date(clip.createdAt).toISOString(),
-        });
-      } catch (err) {
+    void runCommentaryAudioJob({
+      matchId: job.matchId,
+      commentary: {
+        id: job.commentaryId,
+        matchId: job.matchId,
+        innings: 1,
+        over: 0,
+        ball: 0,
+        eventSequence: job.eventSequence,
+        type: job.type,
+        commentary: job.text,
+        generatedBy: "fallback",
+        status: "published",
+        model: null,
+        createdAt: new Date(job.enqueuedAt).toISOString(),
+      },
+      cycleId: job.cycleId,
+      priority: job.priority,
+      enqueuedAt: job.enqueuedAt,
+    })
+      .catch((err) => {
         console.warn(
           `[ElevenLabs] Audio generation failed match=${job.matchId} seq=${job.eventSequence}:`,
           err instanceof Error ? err.message : err,
         );
-      } finally {
+      })
+      .finally(() => {
         activeCount -= 1;
-        pumpQueue();
-      }
-    })();
+        pumpFallbackQueue();
+      });
   }
 }
 
 /**
  * Schedules asynchronous ElevenLabs audio synthesis AFTER Gemini commentary is broadcast.
+ * Uses BullMQ when Redis is configured; falls back cleanly to the in-memory queue otherwise.
  * Never blocks, delays, or throws into the scoring or 2-second simulator pipeline.
  */
 export function scheduleCommentaryAudio(
@@ -146,29 +184,40 @@ export function scheduleCommentaryAudio(
   }
 
   const priority = AUDIO_PRIORITIES[commentary.type] ?? 20;
+  const jobData: AudioJobData = {
+    matchId,
+    commentary,
+    cycleId: getMatchCycleId(matchId),
+    priority,
+    enqueuedAt: Date.now(),
+  };
 
-  // Replace older waiting routine jobs so audio never lags behind the 2-second simulator
-  if (priority <= 20) {
-    for (let i = pendingJobs.length - 1; i >= 0; i -= 1) {
-      if (pendingJobs[i]!.matchId === matchId && pendingJobs[i]!.priority <= 20) {
-        pendingJobs.splice(i, 1);
-        recordDroppedStaleAudio();
-      }
-    }
+  if (isBullMQEnabled()) {
+    void enqueueBullMQAudio(jobData).catch((err) => {
+      console.warn(
+        `[BullMQ:audio] Failed to enqueue commentaryId=${commentary.id}; using fallback:`,
+        err instanceof Error ? err.message : err,
+      );
+      enqueueFallback(jobData);
+    });
+    return;
   }
 
+  enqueueFallback(jobData);
+}
+
+function enqueueFallback(data: AudioJobData): void {
   pendingJobs.push({
-    commentaryId: commentary.id,
-    matchId,
-    eventSequence: commentary.eventSequence,
-    type: commentary.type,
-    text: commentary.commentary,
-    priority,
-    cycleId: getMatchCycleId(matchId),
-    enqueuedAt: Date.now(),
+    commentaryId: data.commentary.id,
+    matchId: data.matchId,
+    eventSequence: data.commentary.eventSequence,
+    type: data.commentary.type,
+    text: data.commentary.commentary,
+    priority: data.priority,
+    cycleId: data.cycleId,
+    enqueuedAt: data.enqueuedAt,
   });
 
-  // Sort by highest priority first, then newest sequence first
   pendingJobs.sort((a, b) => {
     if (b.priority !== a.priority) return b.priority - a.priority;
     return b.eventSequence - a.eventSequence;
@@ -179,5 +228,5 @@ export function scheduleCommentaryAudio(
     recordDroppedStaleAudio();
   }
 
-  pumpQueue();
+  pumpFallbackQueue();
 }

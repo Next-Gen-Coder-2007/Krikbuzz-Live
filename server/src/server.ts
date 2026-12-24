@@ -25,6 +25,8 @@ import { attachMatchWebSocket } from "./websocket/matchSocket.js";
 import { stopDemoSimulator } from "./services/demoSimulator.service.js";
 import { getRuntimeSettings } from "./services/settings.service.js";
 import { closeRedisConnections } from "./config/redis.js";
+import { closeBullMQQueues } from "./queues/bullmq.js";
+import { closeBullMQWorkers, startBullMQWorkers } from "./queues/workers.js";
 import jwt from "jsonwebtoken";
 import { AUTH_COOKIE_NAME, type AuthPayload } from "./middleware/auth.middleware.js";
 import { loadEnv } from "./config/env.js";
@@ -127,9 +129,12 @@ attachMatchWebSocket(httpServer, env.corsOrigins);
 const shutdown = () => {
   stopDemoSimulator();
   httpServer.close(() => {
-    void Promise.allSettled([mongoose.disconnect(), closeRedisConnections()]).finally(() =>
-      process.exit(0),
-    );
+    void Promise.allSettled([
+      closeBullMQWorkers(),
+      closeBullMQQueues(),
+      mongoose.disconnect(),
+      closeRedisConnections(),
+    ]).finally(() => process.exit(0));
   });
 };
 process.on("SIGINT", shutdown);
@@ -144,6 +149,7 @@ mongoose
   .then(async () => {
     console.log("Connected to MongoDB");
     await getRuntimeSettings();
+    startBullMQWorkers();
     httpServer.listen(env.port, () => {
       console.log(`Server is running on port ${env.port} (${env.nodeEnv})`);
     });
