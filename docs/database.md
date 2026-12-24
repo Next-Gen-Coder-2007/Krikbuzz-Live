@@ -1,162 +1,189 @@
-# Krikbuzz Live — Database Schema & Diagrams
+# Krikbuzz Live — Database Schema & Integrity
 
-This document reflects the active MongoDB database schema managed by **Mongoose 9** and **GridFS**.
+Verified against all 11 Mongoose models under `server/src/models/*.ts`.
 
-## 1. Entity Relationship Diagram
+---
+
+## 1. Entity-Relationship Diagram
 
 ```mermaid
 erDiagram
-    USERS {
-        ObjectId _id PK
-        string name
-        string email UK
-        string password "select: false (bcrypt)"
-        enum role "fan | admin"
-        date createdAt
-        date updatedAt
-    }
+    USER ||--o{ MATCH : "creates (createdBy)"
+    USER ||--o{ BALL : "records (recordedBy)"
+    USER ||--o{ PREDICTION : "submits (userId)"
+    USER ||--o{ CHAT_MESSAGE : "posts (userId)"
+    USER ||--o{ CHAT_MESSAGE : "moderates (moderatedBy)"
+    USER ||--o{ APP_SETTINGS : "updates (updatedBy)"
 
-    TEAMS {
-        ObjectId _id PK
-        string name
-        string shortName UK "2-6 uppercase alnum"
-        string slug UK "lowercase kebab-case"
-        enum teamType "international | franchise | domestic | club | other"
-        enum gender "men | women | mixed"
-        string country
-        string countryCode "3 uppercase letters"
-        string state "optional, hidden for international"
-        string city "optional, hidden for international"
-        string logo "optional GridFS URL"
-        string description "optional"
-        number foundedYear "optional, 1800..currentYear"
-        string homeGround "optional"
-        string primaryColor "optional #RRGGBB"
-        string secondaryColor "optional #RRGGBB, != primary"
-        enum status "active | inactive"
-        date createdAt
-        date updatedAt
-    }
+    TEAM ||--o{ PLAYER : "employs (team)"
+    TEAM ||--o{ MATCH : "plays in (teams[])"
+    TEAM ||--o{ INNINGS : "bats / bowls"
 
-    PLAYERS {
-        ObjectId _id PK
-        string fullName
-        string displayName
-        string slug UK "lowercase kebab-case"
-        date dateOfBirth "optional, 1900..5 years ago"
-        string nationality
-        string countryCode "3 uppercase letters"
-        string state "optional"
-        string city "optional"
-        enum gender "men | women"
-        string profileImage "optional GridFS URL"
-        enum role "batter | bowler | all_rounder | wicket_keeper"
-        enum battingStyle "right_hand | left_hand | none"
-        enum bowlingStyle "fast | medium | off_spin | leg_spin | left_arm_orthodox | chinaman | none"
-        number height "optional, 100..250 cm"
-        string biography "optional"
-        enum status "active | inactive | retired | suspended"
-        date createdAt
-        date updatedAt
-    }
+    MATCH ||--o{ INNINGS : "has (1..4)"
+    MATCH ||--o{ BALL : "records (unique seq)"
+    MATCH ||--o{ OVER_LOCK : "coordinates"
+    MATCH ||--o{ PREDICTION : "receives"
+    MATCH ||--o{ COMMENTARY : "generates"
+    MATCH ||--o{ CHAT_MESSAGE : "hosts"
 
-    IMAGES_FILES {
-        ObjectId _id PK
-        number length
-        number chunkSize
-        date uploadDate
-        string filename
-        object metadata "contentType, originalName, size"
-    }
-
-    IMAGES_CHUNKS {
-        ObjectId _id PK
-        ObjectId files_id FK
-        number n
-        binary data
-    }
-
-    IMAGES_FILES ||--o{ IMAGES_CHUNKS : "stores binary chunks"
-    TEAMS }o--o| IMAGES_FILES : "logo URL references"
-    PLAYERS }o--o| IMAGES_FILES : "profileImage URL references"
+    INNINGS ||--o{ BALL : "contains"
+    PLAYER ||--o{ BALL : "striker / nonStriker / bowler / out / fielder"
 ```
 
-## 2. Collection Details
+---
 
-### `users` ([user.model.ts](../server/src/models/user.model.ts))
+## 2. Collection Schemas & Indexes
 
+### 2.1 `users` (`user.model.ts`)
 | Field | Type | Constraints |
-| :--- | :--- | :--- |
-| `_id` | `ObjectId` | Primary key |
-| `name` | `String` | Required, trim, 2–80 chars |
-| `email` | `String` | Required, unique, lowercase, trim, max 254 chars |
-| `password` | `String` | Required, min 6 chars, bcrypt hashed, `select: false` |
-| `role` | `Enum` | `"fan"` \| `"admin"` (default `"fan"`) |
-| `createdAt` / `updatedAt` | `Date` | Managed by Mongoose `timestamps: true` |
+|---|---|---|
+| `name` | `String` | Required, max `80` |
+| `email` | `String` | Required, **unique**, lowercase, max `254` |
+| `password` | `String` | Required, bcrypt-hashed, `select: false` |
+| `role` | `String` | Enum: `"fan" \| "admin"`, default `"fan"` |
+| `timestamps` | `Date` | `createdAt`, `updatedAt` |
 
-### `teams` ([team.model.ts](../server/src/models/team.model.ts))
-
+### 2.2 `teams` (`team.model.ts`)
 | Field | Type | Constraints |
-| :--- | :--- | :--- |
-| `_id` | `ObjectId` | Primary key |
-| `name` | `String` | Required, trim, 2–80 chars |
-| `shortName` | `String` | Required, unique, uppercase, `/^[A-Z0-9]{2,6}$/` |
-| `slug` | `String` | Required, unique, lowercase, `/^[a-z0-9]+(?:-[a-z0-9]+)*$/` |
-| `teamType` | `Enum` | `"international"` \| `"franchise"` \| `"domestic"` \| `"club"` \| `"other"` |
-| `gender` | `Enum` | `"men"` \| `"women"` \| `"mixed"` |
-| `country` | `String` | Required, trim, 2–60 chars |
-| `countryCode` | `String` | Required, uppercase, `/^[A-Z]{2,3}$/` (UI auto-generates 3-letter ISO/cricket code) |
-| `state` | `String` | Optional, cleared automatically for `international` teams |
-| `city` | `String` | Optional, cleared automatically for `international` teams |
-| `logo` | `String` | Optional `http(s)` URL (GridFS upload endpoint) |
-| `description` | `String` | Optional, max 500 chars |
-| `foundedYear` | `Number` | Optional integer, `1800` to current year |
-| `homeGround` | `String` | Optional, max 120 chars |
-| `primaryColor` | `String` | Optional `#RRGGBB` |
-| `secondaryColor` | `String` | Optional `#RRGGBB`, must differ from `primaryColor` |
-| `status` | `Enum` | `"active"` \| `"inactive"` |
-| `createdAt` / `updatedAt` | `Date` | Managed by Mongoose `timestamps: true` |
+|---|---|---|
+| `name` | `String` | Required, max `80` |
+| `shortName` | `String` | Required, **unique** |
+| `slug` | `String` | Required, **unique** |
+| `teamType` | `String` | Enum: `international \| domestic` (default `international`) |
+| `gender` | `String` | Enum: `men \| women` (default `men`) |
+| `country` / `countryCode` / `state` / `city` | `String` | Max `60` (`country`, `countryCode` required) |
+| `logo` / `description` / `foundedYear` / `homeGround` | Mixed | `foundedYear` `1800–2100` |
+| `status` | `String` | Enum: `active \| inactive` (default `active`) |
 
-**Indexes:** `shortName` (unique), `slug` (unique), `{ status: 1, teamType: 1, gender: 1 }`, `{ country: 1 }`, `{ createdAt: -1 }`.
+**Indexes:** `{ status: 1, teamType: 1, gender: 1 }`, `{ country: 1 }`, `{ createdAt: -1 }`.
 
-### `players` ([player.model.ts](../server/src/models/player.model.ts))
-
+### 2.3 `players` (`player.model.ts`)
 | Field | Type | Constraints |
-| :--- | :--- | :--- |
-| `_id` | `ObjectId` | Primary key |
-| `fullName` | `String` | Required, trim, 2–100 chars |
-| `displayName` | `String` | Required, trim, 2–60 chars |
-| `slug` | `String` | Required, unique, lowercase, `/^[a-z0-9]+(?:-[a-z0-9]+)*$/` |
-| `dateOfBirth` | `Date` | Optional, between `1900-01-01` and 5 years ago |
-| `nationality` | `String` | Required, trim, 2–60 chars |
-| `countryCode` | `String` | Required, uppercase, `/^[A-Z]{2,3}$/` (UI auto-generates 3-letter code) |
-| `state` | `String` | Optional, max 60 chars |
-| `city` | `String` | Optional, max 60 chars |
-| `gender` | `Enum` | `"men"` \| `"women"` |
-| `profileImage` | `String` | Optional `http(s)` URL (GridFS upload endpoint) |
-| `role` | `Enum` | `"batter"` \| `"bowler"` \| `"all_rounder"` \| `"wicket_keeper"` |
-| `battingStyle` | `Enum` | `"right_hand"` \| `"left_hand"` \| `"none"` |
-| `bowlingStyle` | `Enum` | `"fast"` \| `"medium"` \| `"off_spin"` \| `"leg_spin"` \| `"left_arm_orthodox"` \| `"chinaman"` \| `"none"` |
-| `height` | `Number` | Optional, `100`–`250` cm |
-| `biography` | `String` | Optional, max 1000 chars |
-| `status` | `Enum` | `"active"` \| `"inactive"` \| `"retired"` \| `"suspended"` |
-| `createdAt` / `updatedAt` | `Date` | Managed by Mongoose `timestamps: true` |
+|---|---|---|
+| `fullName` / `displayName` | `String` | Required (max `100` / `60`) |
+| `slug` | `String` | Required, **unique** |
+| `team` | `ObjectId → Team` | Optional reference |
+| `nationality` / `countryCode` / `city` | `String` | Max `60` |
+| `gender` | `String` | Enum: `men \| women` (default `men`) |
+| `role` | `String` | Enum: batter / bowler / all-rounder / wicket-keeper |
+| `battingStyle` / `bowlingStyle` | `String` | Validated enums |
+| `status` | `String` | Enum: `active \| inactive` (default `active`) |
 
-**Role ↔ Style Rules (enforced on both UI and API):**
+**Indexes:** `{ status: 1, role: 1, gender: 1 }`, `{ team: 1, status: 1 }`, `{ nationality: 1 }`, `{ createdAt: -1 }`.
 
-| Role | `battingStyle` | `bowlingStyle` |
-| :--- | :--- | :--- |
-| `batter` | Required (`right_hand` / `left_hand`) | Forced to `"none"` |
-| `wicket_keeper` | Required (`right_hand` / `left_hand`) | Forced to `"none"` |
-| `bowler` | Forced to `"none"` | Required (not `"none"`) |
-| `all_rounder` | Required (`right_hand` / `left_hand`) | Required (not `"none"`) |
+### 2.4 `matches` (`match.model.ts`)
+| Field | Type | Constraints |
+|---|---|---|
+| `title` | `String` | Required, max `120` |
+| `teams` | `[ObjectId → Team]` | Required, exactly 2 distinct active teams |
+| `playingXI` | `[{ team, players[] }]` | Validated team ownership, no duplicates |
+| `format` | `String` | Enum: `T20 \| ODI \| TEST` |
+| `venue` | `String` | Required, max `120` |
+| `startTime` | `Date` | Required |
+| `status` | `String` | Enum: `upcoming \| live \| completed` (default `upcoming`) |
+| `result` | Subdocument | `winnerTeamId`, `winnerName`, `winnerShortName`, `margin`, `summary`, `isTie`, `completedAt` |
+| `createdBy` | `ObjectId → User` | Required |
 
-**Indexes:** `slug` (unique), `{ status: 1, role: 1, gender: 1 }`, `{ nationality: 1 }`, `{ createdAt: -1 }`.
+**Indexes:** `{ status: 1, startTime: -1 }`, `{ format: 1, startTime: -1 }`, `{ teams: 1 }`, `{ startTime: -1, createdAt: -1 }`.
 
-### GridFS `images` Bucket (`images.files` & `images.chunks`)
+### 2.5 `innings` (`innings.model.ts`)
+| Field | Type | Constraints |
+|---|---|---|
+| `matchId` | `ObjectId → Match` | Required |
+| `inningsNumber` | `Number` | Required, `1–4` |
+| `battingTeam` / `bowlingTeam` | `ObjectId → Team` | Required |
+| `maxOvers` / `target` | `Number \| null` | `min: 1` |
+| `status` | `String` | Enum: `in_progress \| completed` |
+| `totalRuns` / `wickets` / `legalBalls` | `Number` | `wickets`: `0–10` |
+| `extras` | Subdocument | `wide`, `noBall`, `bye`, `legBye`, `penalty`, `total` |
+| `currentStriker` / `currentNonStriker` / `currentBowler` / `lastOverBowler` | `ObjectId → Player \| null` | Active crease state |
+| `needsNewBatter` / `needsNewBowler` | `Boolean` | Default `false` |
+| `dismissedPlayers` | `[ObjectId → Player]` | Prevents duplicate selection |
+| `endReason` | `String \| null` | `all_out \| overs_completed \| target_reached \| manual` |
+| `lastBallSequence` / `version` | `Number` | Concurrency & optimistic locking |
 
-Managed automatically by `mongoose.mongo.GridFSBucket(db, { bucketName: "images" })` via [upload.controller.ts](../server/src/controllers/upload.controller.ts).
+**Indexes:** **`{ matchId: 1, inningsNumber: 1 }` (unique)**, `{ matchId: 1, status: 1 }`.
 
-- **Allowed MIME types:** `image/png`, `image/jpeg`, `image/webp`, `image/gif`
-- **Max file size:** `2 MB`
-- **Access:** Uploads/deletes require admin auth; reads (`GET /api/uploads/:id`) are public and cached (`immutable`, 1 year) with `X-Content-Type-Options: nosniff`.
+### 2.6 `balls` (`ball.model.ts`) — Authoritative Event Log
+| Field | Type | Constraints |
+|---|---|---|
+| `matchId` / `inningsId` | `ObjectId` | Required refs |
+| `inningsNumber` | `Number` | `1–4` |
+| `sequence` | `Number` | **Unique monotonically increasing per match** (`min: 1`) |
+| `idempotencyKey` | `String` | Max `120`, prevents duplicate POSTs |
+| `over` / `ballInOver` | `Number` | `over >= 0` (0-indexed), `ballInOver`: `1–6` |
+| `isLegalDelivery` | `Boolean` | False for wides/no-balls |
+| `striker` / `nonStriker` / `bowler` | `ObjectId → Player` | Required |
+| `runsOffBat` / `totalRuns` / `bowlerRunsConceded` | `Number` | `runsOffBat`: `0–6` |
+| `extras` | Subdocument | `type`, `wide`, `noBall`, `bye`, `legBye`, `penalty`, `total` |
+| `isBoundary` / `boundaryType` | `Boolean` / `Enum` | `none \| four \| six` |
+| `wicket` | Subdocument | `isWicket`, `kind`, `playerOut`, `fielder` |
+| `isBowlerWicket` / `strikeRotated` / `overCompleted` / `inningsCompleted` | `Boolean` | Engine outcomes |
+| `recordedBy` | `ObjectId → User` | Required |
+
+**Indexes:** **`{ matchId: 1, sequence: 1 }` (unique)**, **unique idempotency index**, `{ inningsId: 1, sequence: 1 }`, `{ matchId: 1, inningsNumber: 1, over: 1 }`.
+
+### 2.7 `overlocks` (`overLock.model.ts`) — Concurrency Coordination
+| Field | Type | Constraints |
+|---|---|---|
+| `matchId` | `ObjectId → Match` | Required |
+| `inningsNumber` | `Number` | `1–4` |
+| `over` | `Number` | `>= 0` (0-indexed) |
+| `locked` | `Boolean` | Default `false`; set `true` by first ball of over |
+| `lockedAt` | `Date \| null` | Timestamp of first delivery |
+| `version` | `Number` | Incremented inside both scoring & prediction transactions |
+
+**Indexes:** **`{ matchId: 1, inningsNumber: 1, over: 1 }` (unique)** — forces MongoDB `WriteConflict` serialization between simultaneous `submitPrediction()` and `recordDelivery()` transactions.
+
+### 2.8 `predictions` (`prediction.model.ts`)
+| Field | Type | Constraints |
+|---|---|---|
+| `userId` / `matchId` | `ObjectId` | Required |
+| `inningsNumber` / `over` | `Number` | `1–4` / `>= 0` |
+| `bucket` | `String` | Enum: `"0-5" \| "6-10" \| "11+"` |
+| `actualRuns` / `actualBucket` | `Number \| String \| null` | Populated on over completion |
+| `points` | `Number` | `10` (exact), `3` (adjacent), `0` (miss) |
+| `status` | `String` | Enum: `open \| locked \| scored` |
+
+**Indexes:** **`{ userId: 1, matchId: 1, inningsNumber: 1, over: 1 }` (unique)**, `{ matchId: 1, inningsNumber: 1, over: 1, status: 1 }`, `{ status: 1, matchId: 1, points: -1 }`, `{ userId: 1, createdAt: -1 }`.
+
+### 2.9 `commentaries` (`commentary.model.ts`)
+| Field | Type | Constraints |
+|---|---|---|
+| `matchId` | `ObjectId → Match` | Required |
+| `inningsNumber` / `over` / `ball` / `eventSequence` | `Number` | Event coordinates |
+| `type` | `String` | `BALL_COMMENTARY`, `BOUNDARY_ANNOUNCEMENT`, `WICKET_ANNOUNCEMENT`, `OVER_SUMMARY`, `INNINGS_SUMMARY`, `MATCH_RESULT`, `PARTNERSHIP_UPDATE`, `MATCH_SITUATION` |
+| `commentary` | `String` | Required, max **`1500`** (supports full post-match wrap-up script) |
+| `generatedBy` | `String` | Enum: `gemini \| fallback` |
+| `status` | `String` | Enum: `pending \| published \| failed` |
+| `cycleId` / `model` / `attempts` / `lastError` | Mixed | Audit & demo-cycle safety |
+
+**Indexes:** **`{ matchId: 1, eventSequence: 1, type: 1 }` (unique)**, `{ matchId: 1, inningsNumber: 1, eventSequence: -1 }`, `{ matchId: 1, createdAt: -1 }`.
+
+### 2.10 `chatmessages` (`chatMessage.model.ts`)
+| Field | Type | Constraints |
+|---|---|---|
+| `matchId` | `ObjectId → Match \| null` | Optional (global or match-scoped) |
+| `userId` / `userName` / `userRole` | Mixed | Required (`fan \| admin`) |
+| `message` | `String` | Required, max `400` |
+| `status` | `String` | Enum: `visible \| flagged \| hidden` (default `visible`) |
+| `flaggedReason` / `moderatedBy` / `moderatedAt` | Mixed | Moderation audit trail |
+
+**Indexes:** `{ status: 1, createdAt: -1 }`, `{ matchId: 1, createdAt: -1 }`.
+
+### 2.11 `appsettings` (`settings.model.ts`)
+Singleton global configuration document (`key: "global"`, unique):
+- `platformName`, `supportEmail`, `maintenanceMode`, `allowRegistrations`
+- `defaultDemoIntervalMs` (`2000–10000`), `autoAdvanceDemoInnings`
+- `geminiCommentaryEnabled`, **`elevenLabsVoiceEnabled`**, `geminiModel`, `geminiMaxRetries` (`0–5`), `geminiTimeoutMs` (`2000–60000`)
+- `chatEnabled`, `autoFlagProfanity`, `maxMessageLength` (`50–1000`)
+- `updatedBy` (`ObjectId → User`)
+
+---
+
+## 3. Data Integrity & Transaction Guarantees
+1. **Unique match-wide ball sequence:** `{ matchId: 1, sequence: 1 }` prevents duplicate deliveries under concurrent admin scoring.
+2. **Idempotency key:** Retrying a delivery request replays cleanly without mutating the score twice.
+3. **Post-commit broadcasting:** WebSocket events, Gemini jobs, and ElevenLabs synthesis **never** fire before MongoDB commits.
+4. **Atomic OverLock:** Predictions and first-ball scoring write to the same `overlocks` document inside transactions so no prediction can slip past the first ball of an over.
+5. **Lifecycle locking:** Once scoring begins, teams/format/Playing XI are immutable. Once a match is completed, it cannot be reopened and any lingering `in_progress` innings / `open` predictions are closed automatically.
