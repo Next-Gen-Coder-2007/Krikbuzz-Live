@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import CommentaryPanel from "../admin/live/CommentaryPanel.tsx";
 import InningsSummaryCard from "../admin/live/InningsSummaryCard.tsx";
 import ScorecardPanel from "../admin/live/ScorecardPanel.tsx";
@@ -10,6 +11,7 @@ import type {
 import type { Match } from "../admin/matches/types.ts";
 import FanActivePlayers from "./FanActivePlayers.tsx";
 import FanModal from "./FanModal.tsx";
+import MatchRecapAudioBar from "./MatchRecapAudioBar.tsx";
 
 interface FanLiveMatchPageProps {
   match: Match;
@@ -31,6 +33,7 @@ interface FanLiveMatchPageProps {
   summaryModalOpen: boolean;
   onOpenSummaryModal: () => void;
   onCloseSummaryModal: () => void;
+  voicePlayer?: ReactNode;
 }
 
 export default function FanLiveMatchPage({
@@ -53,6 +56,7 @@ export default function FanLiveMatchPage({
   summaryModalOpen,
   onOpenSummaryModal,
   onCloseSummaryModal,
+  voicePlayer,
 }: FanLiveMatchPageProps) {
   return (
     <>
@@ -65,6 +69,10 @@ export default function FanLiveMatchPage({
         onOpenScorecardModal={onOpenScorecardModal}
         onOpenSummaryModal={onOpenSummaryModal}
       />
+
+      {match.status === "completed" && <MatchRecapAudioBar matchId={match.id} />}
+
+      {voicePlayer}
 
       <CommentaryPanel
         items={commentaryItems}

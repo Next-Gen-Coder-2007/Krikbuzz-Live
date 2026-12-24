@@ -18,6 +18,8 @@ import FanMatchesGrid from "../components/fan/FanMatchesGrid.tsx";
 import { type MatchStatusFilter } from "../components/fan/FanMatchSwitcher.tsx";
 import FanRightRail from "../components/fan/FanRightRail.tsx";
 import FanSidebar, { type FanNavTab } from "../components/fan/FanSidebar.tsx";
+import VoiceCommentaryPlayer from "../components/fan/VoiceCommentaryPlayer.tsx";
+import { useVoiceCommentary } from "../hooks/useVoiceCommentary.ts";
 import {
 
   type CommentaryItem,
@@ -132,6 +134,10 @@ export default function Dashboard() {
     },
     [navigate, routeMatchId],
   );
+
+  const voice = useVoiceCommentary(routeMatchId);
+  const voiceRef = useRef(voice);
+  voiceRef.current = voice;
 
   // Keep selectedMatchId strictly synced with the dedicated /dashboard/match/:matchId route
   useEffect(() => {
@@ -340,6 +346,10 @@ export default function Dashboard() {
       if (!isReplay && (ball.ballInOver === 1 || ball.overCompleted)) {
         setPredictionsRefreshTick((n) => n + 1);
       }
+      // Instant voice commentary (never blocks or alters scoring; ignores replayed history)
+      voiceRef.current.enqueueBall(ball, Boolean(isReplay), (id) =>
+        playerLookupRef.current(id ?? ""),
+      );
     },
     [],
   );
@@ -407,6 +417,7 @@ export default function Dashboard() {
       }
       return [item, ...prev].sort((a, b) => b.eventSequence - a.eventSequence).slice(0, 100);
     });
+    voiceRef.current.enqueueAiCommentary(item);
   }, []);
 
   const handleLoadAllBalls = useCallback(async () => {
@@ -478,6 +489,7 @@ export default function Dashboard() {
     );
     // Immediately close predictions & pull final leaderboard when match finishes
     setPredictionsRefreshTick((n) => n + 1);
+    voiceRef.current.enqueueMatchResult(matchId, result);
   }, []);
 
   const selectedMatch = useMemo(
@@ -525,6 +537,7 @@ export default function Dashboard() {
     onBall: handleWsBall,
     onInningsUpdate: handleWsInningsUpdate,
     onCommentary: handleWsCommentary,
+    onCommentaryAudio: (audio) => voiceRef.current.enqueueElevenLabsAudio(audio),
     onMatchCompleted: handleWsMatchCompleted,
     onPredictionsUpdated: () => setPredictionsRefreshTick((n) => n + 1),
     onChatMessage: handleChatAccepted,
@@ -874,6 +887,34 @@ export default function Dashboard() {
                     summaryModalOpen={summaryModalOpen}
                     onOpenSummaryModal={() => setSummaryModalOpen(true)}
                     onCloseSummaryModal={() => setSummaryModalOpen(false)}
+                    voicePlayer={
+                      selectedMatch.status === "live" ||
+                      (selectedMatch.status === "completed" && voice.enabled) ? (
+                        <VoiceCommentaryPlayer
+                          supported={voice.supported}
+                          enabled={voice.enabled}
+                          status={voice.status}
+                          paused={voice.paused}
+                          muted={voice.muted}
+                          mode={voice.mode}
+                          rate={voice.rate}
+                          volume={voice.volume}
+                          currentEngine={voice.currentEngine}
+                          voiceURI={voice.voiceURI}
+                          voices={voice.voices}
+                          currentItem={voice.currentItem}
+                          onEnable={voice.enable}
+                          onDisable={voice.disable}
+                          onTogglePause={voice.togglePause}
+                          onToggleMute={voice.toggleMute}
+                          onSkip={voice.skip}
+                          onModeChange={voice.setMode}
+                          onRateChange={voice.setRate}
+                          onVolumeChange={voice.setVolume}
+                          onVoiceChange={voice.setVoiceURI}
+                        />
+                      ) : null
+                    }
                   />
                 )}
               </div>

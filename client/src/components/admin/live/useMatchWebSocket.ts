@@ -25,12 +25,23 @@ interface PendingBallEntry {
   isReplay: boolean;
 }
 
+export interface CommentaryAudioReadyPayload {
+  commentaryId: string;
+  eventSequence: number;
+  type: string;
+  priority: number;
+  audioUrl: string;
+  generatedBy: "elevenlabs";
+  createdAt: string;
+}
+
 interface UseMatchWebSocketOptions {
   matchId: string | null;
   ready?: boolean;
   onBall: (ball: LiveBall, innings?: LiveInnings, isReplay?: boolean) => void;
   onInningsUpdate: (innings: LiveInnings) => void;
   onCommentary?: (item: CommentaryItem) => void;
+  onCommentaryAudio?: (audio: CommentaryAudioReadyPayload) => void;
   onMatchCompleted?: (result: MatchResult) => void;
   onPredictionsUpdated?: () => void;
   onChatMessage?: (message: ChatMessageItem) => void;
@@ -64,6 +75,7 @@ export function useMatchWebSocket({
   onBall,
   onInningsUpdate,
   onCommentary,
+  onCommentaryAudio,
   onMatchCompleted,
   onPredictionsUpdated,
   onChatMessage,
@@ -89,6 +101,7 @@ export function useMatchWebSocket({
     onBall,
     onInningsUpdate,
     onCommentary,
+    onCommentaryAudio,
     onMatchCompleted,
     onPredictionsUpdated,
     onChatMessage,
@@ -101,6 +114,7 @@ export function useMatchWebSocket({
     onBall,
     onInningsUpdate,
     onCommentary,
+    onCommentaryAudio,
     onMatchCompleted,
     onPredictionsUpdated,
     onChatMessage,
@@ -295,6 +309,7 @@ export function useMatchWebSocket({
             ball?: LiveBall;
             innings?: LiveInnings | LiveInnings[];
             commentary?: CommentaryItem;
+            audio?: CommentaryAudioReadyPayload;
             result?: MatchResult;
             message?: ChatMessageItem;
           };
@@ -409,6 +424,8 @@ export function useMatchWebSocket({
             callbacksRef.current.onInningsUpdate(data.innings);
           } else if (data.type === "COMMENTARY_GENERATED" && data.commentary) {
             callbacksRef.current.onCommentary?.(data.commentary);
+          } else if (data.type === "COMMENTARY_AUDIO_READY" && data.audio) {
+            callbacksRef.current.onCommentaryAudio?.(data.audio);
           } else if (data.type === "match_completed" && data.result) {
             callbacksRef.current.onMatchCompleted?.(data.result);
           } else if (data.type === "predictions_updated") {
