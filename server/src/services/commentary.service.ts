@@ -364,6 +364,18 @@ export function scheduleBallCommentary(
   const cycleId = getMatchCycleId(matchId);
   const jobKey = `${matchId}:${cycleId ?? "default"}:${sequence}:${type}`;
 
+  const priorityMap: Record<CommentaryType, number> = {
+    WICKET_ANNOUNCEMENT: 100,
+    MATCH_RESULT: 100,
+    BOUNDARY_ANNOUNCEMENT: 80,
+    INNINGS_SUMMARY: 75,
+    OVER_SUMMARY: 65,
+    PARTNERSHIP_UPDATE: 55,
+    MATCH_SITUATION: 50,
+    BALL_COMMENTARY: 20,
+  };
+  const jobPriority = priorityMap[type] ?? 20;
+
   enqueueCommentaryJob(jobKey, matchId, async () => {
     try {
       const matchObjectId = new mongoose.Types.ObjectId(matchId);
@@ -441,7 +453,7 @@ export function scheduleBallCommentary(
     } catch (err) {
       console.error("Commentary job error:", err instanceof Error ? err.message : err);
     }
-  });
+  }, jobPriority);
 }
 
 export async function listMatchCommentary(
