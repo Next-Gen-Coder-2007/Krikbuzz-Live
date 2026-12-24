@@ -368,21 +368,61 @@ function enqueueRemoteMatchEvent(envelope: RedisMatchEnvelope): void {
             continue;
           }
 
-          if (prevSeq > 0 && incomingSeq > prevSeq + 1) {
+          // Treat ANY incoming sequence > prevSeq + 1 as a gap — including when prevSeq === 0
+          // on a newly started instance so historical deliveries (e.g. 1..100) are never skipped.
+          if (incomingSeq > prevSeq + 1) {
             console.warn(
               `[Redis:sub] Sequence gap detected match=${current.matchId} prev=${prevSeq} got=${incomingSeq}; recovering full range from MongoDB.`,
             );
+            let recoveredTo = prevSeq;
             try {
-              await recoverCrossInstanceGapAll(current.matchId, prevSeq, incomingSeq);
+              recoveredTo = await recoverCrossInstanceGapAll(
+                current.matchId,
+                prevSeq,
+                incomingSeq,
+              );
             } catch (err) {
               console.warn(
                 `[WS] Cross-instance gap recovery failed match=${current.matchId}:`,
                 err instanceof Error ? err.message : err,
               );
+              // Do NOT deliver incoming event or advance lastSeenSeqByMatch past an unrecovered gap
+              deliverToLocalRoom(
+                current.matchId,
+                {
+                  type: "resync_required",
+                  matchId: current.matchId,
+                  missedFrom: prevSeq + 1,
+                  missedTo: incomingSeq - 1,
+                  latestSequence: incomingSeq,
+                  reason: "cross_instance_gap_unrecovered",
+                },
+                null,
+              );
+              continue;
+            }
+
+            if (recoveredTo < incomingSeq - 1) {
+              console.warn(
+                `[WS] Incomplete cross-instance gap recovery match=${current.matchId} recoveredTo=${recoveredTo} expected=${incomingSeq - 1}; refusing to advance cursor.`,
+              );
+              deliverToLocalRoom(
+                current.matchId,
+                {
+                  type: "resync_required",
+                  matchId: current.matchId,
+                  missedFrom: recoveredTo + 1,
+                  missedTo: incomingSeq - 1,
+                  latestSequence: incomingSeq,
+                  reason: "cross_instance_gap_incomplete",
+                },
+                null,
+              );
+              continue;
             }
           }
 
-          // Deliver incoming event ONLY after all missing deliveries have been delivered
+          // Deliver incoming event ONLY after all missing deliveries have been delivered contiguously
           deliverToLocalRoom(current.matchId, current.payload, incomingSeq);
           const updatedPrev = lastSeenSeqByMatch.get(current.matchId) ?? 0;
           if (incomingSeq > updatedPrev) {
@@ -557,6 +597,10 @@ export function attachMatchWebSocket(
           if (chunk.length === 0) break;
 
           for (const ball of chunk) {
+            if (ball.sequence !== cursorSeq + 1) {
+              // Continuity break in persisted history; stop advancing rather than skipping a sequence
+              return cursorSeq;
+            }
             safeSend(ws, {
               type: "ball",
               replayed: true,
@@ -583,6 +627,21 @@ export function attachMatchWebSocket(
         if (ws.readyState !== WebSocket.OPEN) return;
         if (replayedTo > lastSentSequence) {
           lastSentSequence = replayedTo;
+        }
+        // Verify continuity: do NOT advertise a higher synchronized cursor if replay was incomplete
+        if (lastSentSequence < latestSequence) {
+          client.buffer = [];
+          safeSend(ws, {
+            type: "resync_required",
+            matchId,
+            ...(cycleId ? { cycleId } : {}),
+            missedFrom: lastSentSequence + 1,
+            missedTo: latestSequence,
+            latestSequence,
+            reason: "initial_replay_incomplete",
+          });
+          ws.close(1013, "Initial replay incomplete; please reconnect.");
+          return;
         }
       }
 
@@ -617,7 +676,7 @@ export function attachMatchWebSocket(
         client.highWaterSequence,
       );
 
-      // If still overflowing after max catch-up passes, report exact missing range for explicit client recovery
+      // If still overflowing after max catch-up passes, report exact missing range and close cleanly
       if (client.bufferOverflow) {
         const missedFrom = client.overflowFromSeq ?? lastSentSequence + 1;
         const missedTo = client.overflowToSeq ?? reconciledHighWater;
@@ -625,7 +684,6 @@ export function attachMatchWebSocket(
         client.bufferOverflow = false;
         client.overflowFromSeq = null;
         client.overflowToSeq = null;
-        client.state = "live";
         safeSend(ws, {
           type: "resync_required",
           matchId,
@@ -635,6 +693,7 @@ export function attachMatchWebSocket(
           latestSequence: reconciledHighWater,
           reason: "sync_buffer_overflow",
         });
+        ws.close(1013, "Sync buffer overflow; please reconnect.");
         return;
       }
 
@@ -642,7 +701,7 @@ export function attachMatchWebSocket(
         type: "snapshot",
         matchId,
         ...(cycleId ? { cycleId } : {}),
-        lastSequence: Math.max(latestSequence, lastSentSequence),
+        lastSequence: lastSentSequence,
         innings: inningsList.map(formatInnings),
       });
 
@@ -676,9 +735,8 @@ export function attachMatchWebSocket(
               lastSentSequence = recoveredTo;
             }
             if (evt.sequence !== lastSentSequence + 1) {
-              // Gap could not be closed yet; keep client in synchronizing mode and request explicit resync
+              // Gap could not be closed yet; DO NOT switch to live — request explicit resync and close
               client.buffer = [];
-              client.state = "live";
               safeSend(ws, {
                 type: "resync_required",
                 matchId,
@@ -688,6 +746,7 @@ export function attachMatchWebSocket(
                 latestSequence: Math.max(latestSequence, evt.sequence, client.highWaterSequence),
                 reason: "buffer_continuity_gap",
               });
+              ws.close(1013, "Buffer continuity gap; please reconnect.");
               return;
             }
           }
@@ -702,13 +761,38 @@ export function attachMatchWebSocket(
         }
       }
 
-      // Step 7: Switch connection into normal live mode ONLY after continuity is verified
+      // Explicit final check: NEVER enter live mode if any buffered events remain or buffer overflowed
+      if (client.buffer.length > 0 || client.bufferOverflow) {
+        const missedFrom = client.overflowFromSeq ?? lastSentSequence + 1;
+        const missedTo =
+          client.overflowToSeq ??
+          Math.max(latestSequence, lastSentSequence, client.highWaterSequence);
+        client.buffer = [];
+        client.bufferOverflow = false;
+        safeSend(ws, {
+          type: "resync_required",
+          matchId,
+          ...(cycleId ? { cycleId } : {}),
+          missedFrom,
+          missedTo,
+          latestSequence: missedTo,
+          reason: "sync_drain_incomplete",
+        });
+        ws.close(1013, "Sync drain incomplete; please reconnect.");
+        return;
+      }
+
+      // Step 7: Switch connection into normal live mode ONLY after buffer is empty & continuity is verified
       client.state = "live";
     } catch (err) {
       client.buffer = [];
-      client.state = "live";
       console.error("WebSocket initial sync error:", err);
-      safeSend(ws, { type: "error", message: "Failed to sync match state." });
+      safeSend(ws, {
+        type: "resync_required",
+        matchId,
+        reason: "initial_sync_failed",
+      });
+      ws.close(1011, "Initial synchronization failed; please reconnect.");
     }
   });
 

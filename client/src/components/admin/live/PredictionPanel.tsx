@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Check, Lock, Target, Trophy } from "lucide-react";
 import { api, getApiErrorMessage } from "../../../api/client.ts";
 import { useMessage } from "../../../context/MessageContext.tsx";
@@ -46,6 +46,8 @@ interface PredictionPanelProps {
   inningsNumber: number | null;
   refreshSignal: number;
   currentUserId: string;
+  leaderboard?: LeaderboardEntry[];
+  onPredictionSubmitted?: () => void;
 }
 
 const BUCKET_OPTIONS: { value: PredictionBucket; label: string; hint: string }[] = [
@@ -61,32 +63,63 @@ export default function PredictionPanel({
   inningsNumber,
   refreshSignal,
   currentUserId,
+  leaderboard: externalLeaderboard,
+  onPredictionSubmitted,
 }: PredictionPanelProps) {
   const [state, setState] = useState<PredictionStateResponse | null>(null);
-  const [leaderboard, setLeaderboard] = useState<LeaderboardEntry[]>([]);
+  const [internalLeaderboard, setInternalLeaderboard] = useState<LeaderboardEntry[]>([]);
+  const [loading, setLoading] = useState(true);
   const [selectedBucket, setSelectedBucket] = useState<PredictionBucket>("6-10");
   const [submitting, setSubmitting] = useState(false);
+  const reqIdRef = useRef(0);
   const { showError, showSuccess } = useMessage();
 
-  const fetchData = useCallback(async () => {
-    try {
-      const innParam = inningsNumber ? `?inningsNumber=${inningsNumber}` : "";
-      const [predRes, lbRes] = await Promise.all([
-        api.get<PredictionStateResponse>(`/matches/${matchId}/predictions${innParam}`),
-        api.get<{ leaderboard: LeaderboardEntry[] }>(
-          `/predictions/leaderboard?matchId=${encodeURIComponent(matchId)}&limit=10`,
-        ),
-      ]);
-      setState(predRes.data);
-      setLeaderboard(lbRes.data.leaderboard);
-    } catch {
-      // Non-blocking: never disrupt live scoreboard
-    }
-  }, [matchId, inningsNumber]);
+  const leaderboard = externalLeaderboard ?? internalLeaderboard;
+  const usesExternalLeaderboard = externalLeaderboard !== undefined;
 
+  const fetchData = useCallback(
+    async (showSpinner = false) => {
+      const reqId = ++reqIdRef.current;
+      if (showSpinner) setLoading(true);
+      try {
+        const innParam = inningsNumber ? `?inningsNumber=${inningsNumber}` : "";
+        if (usesExternalLeaderboard) {
+          const predRes = await api.get<PredictionStateResponse>(
+            `/matches/${matchId}/predictions${innParam}`,
+          );
+          if (reqId !== reqIdRef.current) return;
+          setState(predRes.data);
+        } else {
+          const [predRes, lbRes] = await Promise.all([
+            api.get<PredictionStateResponse>(`/matches/${matchId}/predictions${innParam}`),
+            api.get<{ leaderboard: LeaderboardEntry[] }>(
+              `/predictions/leaderboard?matchId=${encodeURIComponent(matchId)}&limit=10`,
+            ),
+          ]);
+          if (reqId !== reqIdRef.current) return;
+          setState(predRes.data);
+          setInternalLeaderboard(lbRes.data.leaderboard);
+        }
+      } catch {
+        // Non-blocking: never disrupt live scoreboard
+      } finally {
+        if (reqId === reqIdRef.current) setLoading(false);
+      }
+    },
+    [matchId, inningsNumber, usesExternalLeaderboard],
+  );
+
+  // Reset immediately on match switch so stale data from a previous match never flashes
   useEffect(() => {
-    void fetchData();
-  }, [fetchData, refreshSignal]);
+    setState(null);
+    void fetchData(true);
+  }, [matchId, fetchData]);
+
+  // Silent background refresh on over/prediction WebSocket events
+  useEffect(() => {
+    if (refreshSignal === 0) return;
+    void fetchData(false);
+  }, [refreshSignal, fetchData]);
 
   const targetOver = state?.nextPredictableOver ?? null;
   const targetInnings = state?.inningsNumber ?? inningsNumber;
@@ -98,7 +131,9 @@ export default function PredictionPanel({
         ) ?? null
       : null;
 
-  const effectiveMatchStatus = state?.matchStatus ?? matchStatus;
+  // Live prop `matchStatus === "completed"` immediately locks the UI even before the next GET resolves
+  const effectiveMatchStatus =
+    matchStatus === "completed" ? "completed" : (state?.matchStatus ?? matchStatus);
   const isOpen =
     effectiveMatchStatus === "live" &&
     state?.inningsStatus === "in_progress" &&
@@ -106,19 +141,34 @@ export default function PredictionPanel({
     !existingForTarget;
 
   const handleSubmit = async () => {
-    if (!isOpen || targetOver === null || targetInnings === null) return;
+    if (!isOpen || targetOver === null || targetInnings === null || submitting) return;
     setSubmitting(true);
     try {
-      await api.post(`/matches/${matchId}/predictions`, {
-        inningsNumber: targetInnings,
-        over: targetOver,
-        bucket: selectedBucket,
-      });
+      const { data } = await api.post<{ prediction: PredictionRecord }>(
+        `/matches/${matchId}/predictions`,
+        {
+          inningsNumber: targetInnings,
+          over: targetOver,
+          bucket: selectedBucket,
+        },
+      );
+      // Reflect the server-confirmed prediction immediately without waiting for a second GET
+      setState((prev) =>
+        prev
+          ? {
+              ...prev,
+              predictions: [
+                data.prediction,
+                ...prev.predictions.filter((p) => p.id !== data.prediction.id),
+              ],
+            }
+          : prev,
+      );
       showSuccess(`Prediction saved for Over ${targetOver + 1}: ${selectedBucket} runs.`);
-      await fetchData();
+      onPredictionSubmitted?.();
     } catch (err) {
       showError(getApiErrorMessage(err, "Failed to submit prediction."));
-      await fetchData();
+      await fetchData(false);
     } finally {
       setSubmitting(false);
     }
@@ -141,7 +191,11 @@ export default function PredictionPanel({
               </h3>
               <p className="truncate text-[11px] font-medium text-[#94A3B8]">
                 {matchTitle}
-                {targetOver !== null ? ` · Over ${targetOver + 1}` : ""}
+                {targetOver !== null
+                  ? ` · Next unstarted: Over ${targetOver + 1}`
+                  : effectiveMatchStatus === "completed"
+                    ? " · Match completed"
+                    : ""}
               </p>
             </div>
           </div>
@@ -167,7 +221,14 @@ export default function PredictionPanel({
         </div>
 
         <div className="p-5 space-y-4">
-          <div className="space-y-2.5">
+          {loading && !state ? (
+            <div className="space-y-2.5">
+              {[0, 1, 2].map((i) => (
+                <div key={i} className="h-14 animate-pulse rounded-xl bg-white/10" />
+              ))}
+            </div>
+          ) : (
+            <div className="space-y-2.5">
             {BUCKET_OPTIONS.map((opt) => {
               const active = existingForTarget
                 ? existingForTarget.bucket === opt.value
@@ -201,6 +262,7 @@ export default function PredictionPanel({
               );
             })}
           </div>
+          )}
 
           <button
             type="button"

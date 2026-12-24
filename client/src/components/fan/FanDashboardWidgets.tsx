@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import {
   BarChart3,
   MessageCircle,
@@ -155,67 +155,108 @@ const BUCKET_OPTIONS: { value: PredictionBucket; label: string }[] = [
 export function QuickPredictionCard({
   matchId,
   inningsNumber,
+  currentOvers,
   refreshSignal,
 }: {
   matchId: string;
   inningsNumber: number | null;
+  currentOvers?: string | null | undefined;
   refreshSignal: number;
 }) {
   const [predState, setPredState] = useState<QuickPredictionState | null>(null);
-  const [submitting, setSubmitting] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [submitting, setSubmitting] = useState<PredictionBucket | null>(null);
+  const [loadError, setLoadError] = useState(false);
+  const reqIdRef = useRef(0);
   const { showError, showSuccess } = useMessage();
 
-  const load = useCallback(async () => {
-    try {
-      const innParam = inningsNumber ? `?inningsNumber=${inningsNumber}` : "";
-      const { data } = await api.get<QuickPredictionState>(
-        `/matches/${matchId}/predictions${innParam}`,
-      );
-      setPredState(data);
-    } catch {
-      // Non-blocking
-    }
-  }, [matchId, inningsNumber]);
+  const load = useCallback(
+    async (showSpinner = false) => {
+      const reqId = ++reqIdRef.current;
+      if (showSpinner) setLoading(true);
+      try {
+        const innParam = inningsNumber ? `?inningsNumber=${inningsNumber}` : "";
+        const { data } = await api.get<QuickPredictionState>(
+          `/matches/${matchId}/predictions${innParam}`,
+        );
+        if (reqId !== reqIdRef.current) return;
+        setPredState(data);
+        setLoadError(false);
+      } catch {
+        if (reqId !== reqIdRef.current) return;
+        setLoadError(true);
+      } finally {
+        if (reqId === reqIdRef.current) setLoading(false);
+      }
+    },
+    [matchId, inningsNumber],
+  );
 
+  // Reset state immediately when switching matches so old picks never flash
   useEffect(() => {
-    void load();
-  }, [load, refreshSignal]);
+    setPredState(null);
+    setLoadError(false);
+    void load(true);
+  }, [matchId, load]);
+
+  // Silent background refresh on over/prediction WebSocket events
+  useEffect(() => {
+    if (refreshSignal === 0) return;
+    void load(false);
+  }, [refreshSignal, load]);
 
   const targetOver = predState?.nextPredictableOver ?? null;
   const targetInnings = predState?.inningsNumber ?? inningsNumber;
-  const existing = predState?.predictions.find(
-    (p) => p.over === targetOver && p.inningsNumber === targetInnings,
-  );
+  const existing =
+    targetOver !== null && targetInnings !== null
+      ? predState?.predictions.find(
+          (p) => p.over === targetOver && p.inningsNumber === targetInnings,
+        ) ?? null
+      : null;
+
+  // Backend already advances `nextPredictableOver` to the next unstarted over when the current over is underway.
   const canPredict =
+    !loading &&
     predState?.matchStatus === "live" &&
     predState?.inningsStatus === "in_progress" &&
     targetOver !== null &&
     targetInnings !== null &&
-    !predState.currentOverStarted &&
     !existing;
 
   const submitBucket = async (bucket: PredictionBucket) => {
-    if (!canPredict || targetOver === null || targetInnings === null) return;
-    setSubmitting(true);
+    if (!canPredict || targetOver === null || targetInnings === null || submitting) return;
+    setSubmitting(bucket);
     try {
-      await api.post(`/matches/${matchId}/predictions`, {
+      const { data } = await api.post<{
+        prediction: QuickPredictionState["predictions"][number];
+      }>(`/matches/${matchId}/predictions`, {
         inningsNumber: targetInnings,
         over: targetOver,
         bucket,
       });
+      // Immediately reflect the server-confirmed prediction (zero optimistic risk, zero extra wait)
+      setPredState((prev) =>
+        prev
+          ? {
+              ...prev,
+              predictions: [data.prediction, ...prev.predictions.filter((p) => p.id !== data.prediction.id)],
+            }
+          : prev,
+      );
       showSuccess(`Predicted ${bucket} runs for Over ${targetOver + 1}!`);
-      await load();
     } catch (err) {
       showError(getApiErrorMessage(err, "Could not submit prediction."));
+      // Re-sync immediately (e.g., if Over N just started 100ms before click)
+      await load(false);
     } finally {
-      setSubmitting(false);
+      setSubmitting(null);
     }
   };
 
   return (
     <section className="rounded-2xl border border-[#E2E8F0] bg-white p-4">
       <div className="flex items-center justify-between gap-2">
-        <div className="flex items-center gap-2 min-w-0">
+        <div className="flex min-w-0 items-center gap-2">
           <Target className="h-4 w-4 shrink-0 text-[#2563EB]" strokeWidth={2.25} />
           <h3 className="truncate text-sm font-extrabold text-[#111827]">
             Prediction for Next Over
@@ -223,52 +264,71 @@ export function QuickPredictionCard({
         </div>
         <span
           className={`shrink-0 rounded-full px-2.5 py-0.5 text-[10px] font-bold ${
-            canPredict
-              ? "bg-[#DCFCE7] text-[#15803D]"
-              : existing
-                ? "bg-[#DBEAFE] text-[#1D4ED8]"
-                : "bg-[#F1F5F9] text-[#64748B]"
+            loading
+              ? "bg-[#F1F5F9] text-[#64748B]"
+              : canPredict
+                ? "bg-[#DCFCE7] text-[#15803D]"
+                : existing
+                  ? "bg-[#DBEAFE] text-[#1D4ED8]"
+                  : "bg-[#F1F5F9] text-[#64748B]"
           }`}
         >
-          {canPredict ? "Open" : existing ? "Saved" : "Closed"}
+          {loading ? "..." : canPredict ? "Open" : existing ? "Saved" : "Closed"}
         </span>
       </div>
 
-      <div className="mt-3 grid grid-cols-3 gap-2">
-        {BUCKET_OPTIONS.map((opt) => {
-          const isPicked = existing?.bucket === opt.value;
-          return (
-            <button
-              key={opt.value}
-              type="button"
-              disabled={!canPredict || submitting}
-              onClick={() => void submitBucket(opt.value)}
-              className={`flex flex-col items-center justify-center rounded-xl border px-2 py-2.5 text-center transition-colors ${
-                isPicked
-                  ? "border-[#2563EB] bg-[#2563EB] text-white"
-                  : canPredict
-                    ? "border-[#E2E8F0] bg-[#F8FAFC] text-[#111827] hover:border-[#2563EB] hover:bg-[#EFF6FF] cursor-pointer"
-                    : "border-[#E2E8F0] bg-[#F8FAFC] text-[#64748B] cursor-not-allowed opacity-80"
-              }`}
-            >
-              <span className="text-sm font-extrabold tabular-nums">{opt.label}</span>
-              <span className={`text-[10px] font-semibold ${isPicked ? "text-[#DBEAFE]" : "text-[#64748B]"}`}>
-                Runs
-              </span>
-            </button>
-          );
-        })}
-      </div>
-
-      {targetOver !== null && (
-        <p className="mt-2.5 text-[11px] font-medium text-[#64748B] tabular-nums">
-          {existing
-            ? `Your pick for Over ${targetOver + 1}: ${existing.bucket} runs.`
-            : canPredict
-              ? `Pick runs for Over ${targetOver + 1} before the first ball.`
-              : "Waiting for next open over."}
-        </p>
+      {loading ? (
+        <div className="mt-3 grid grid-cols-3 gap-2">
+          {[0, 1, 2].map((i) => (
+            <div key={i} className="h-[54px] animate-pulse rounded-xl bg-[#F1F5F9]" />
+          ))}
+        </div>
+      ) : (
+        <div className="mt-3 grid grid-cols-3 gap-2">
+          {BUCKET_OPTIONS.map((opt) => {
+            const isPicked = existing?.bucket === opt.value;
+            const isSending = submitting === opt.value;
+            return (
+              <button
+                key={opt.value}
+                type="button"
+                disabled={!canPredict || submitting !== null}
+                onClick={() => void submitBucket(opt.value)}
+                className={`flex flex-col items-center justify-center rounded-xl border px-2 py-2.5 text-center transition-colors ${
+                  isPicked
+                    ? "border-[#2563EB] bg-[#2563EB] text-white"
+                    : canPredict && submitting === null
+                      ? "border-[#E2E8F0] bg-[#F8FAFC] text-[#111827] hover:border-[#2563EB] hover:bg-[#EFF6FF] cursor-pointer"
+                      : "border-[#E2E8F0] bg-[#F8FAFC] text-[#64748B] cursor-not-allowed opacity-80"
+                }`}
+              >
+                <span className="text-sm font-extrabold tabular-nums">
+                  {isSending ? "..." : opt.label}
+                </span>
+                <span
+                  className={`text-[10px] font-semibold ${
+                    isPicked ? "text-[#DBEAFE]" : "text-[#64748B]"
+                  }`}
+                >
+                  Runs
+                </span>
+              </button>
+            );
+          })}
+        </div>
       )}
+
+      <p className="mt-2.5 text-[11px] font-medium text-[#64748B] tabular-nums">
+        {loadError
+          ? "Could not sync predictions. Retrying on next ball."
+          : loading
+            ? "Checking next open over..."
+            : existing && targetOver !== null
+              ? `Your pick for Over ${targetOver + 1}: ${existing.bucket} runs.`
+              : canPredict && targetOver !== null
+                ? `${currentOvers ? `Now ${currentOvers} ov · ` : ""}Pick Over ${targetOver + 1} before it starts.`
+                : "Waiting for next open over."}
+      </p>
     </section>
   );
 }

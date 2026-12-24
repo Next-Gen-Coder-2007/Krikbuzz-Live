@@ -335,6 +335,11 @@ export default function Dashboard() {
           playerLookupRef.current(id),
         );
       });
+
+      // Advance predictions automatically once when a new live over starts or completes (no per-ball spam)
+      if (!isReplay && (ball.ballInOver === 1 || ball.overCompleted)) {
+        setPredictionsRefreshTick((n) => n + 1);
+      }
     },
     [],
   );
@@ -358,6 +363,8 @@ export default function Dashboard() {
           : m,
       ),
     );
+    // Refresh predictions & leaderboard immediately on innings start/completion
+    setPredictionsRefreshTick((n) => n + 1);
   }, []);
 
   const fetchCommentary = useCallback(
@@ -469,6 +476,8 @@ export default function Dashboard() {
     setScorecard((prev) =>
       prev ? { ...prev, match: { ...prev.match, status: "completed", result } } : prev,
     );
+    // Immediately close predictions & pull final leaderboard when match finishes
+    setPredictionsRefreshTick((n) => n + 1);
   }, []);
 
   const selectedMatch = useMemo(
@@ -822,6 +831,8 @@ export default function Dashboard() {
                       inningsNumber={currentInnings?.inningsNumber ?? null}
                       refreshSignal={predictionsRefreshTick}
                       currentUserId={user.id}
+                      leaderboard={leaderboard}
+                      onPredictionSubmitted={() => setPredictionsRefreshTick((n) => n + 1)}
                     />
                   </div>
                 ) : centreTab === "chat" ? (
@@ -876,6 +887,7 @@ export default function Dashboard() {
                   teamAPct={winProb.teamAPct}
                   teamBPct={winProb.teamBPct}
                   inningsNumber={currentInnings?.inningsNumber ?? null}
+                  currentOvers={currentInnings?.overs ?? null}
                   predictionsRefreshTick={predictionsRefreshTick}
                   leaderboard={leaderboard}
                   chatMessages={chatMessages}

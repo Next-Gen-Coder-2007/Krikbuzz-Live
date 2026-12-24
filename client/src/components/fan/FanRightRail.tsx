@@ -17,6 +17,7 @@ interface FanRightRailProps {
   teamAPct: number;
   teamBPct: number;
   inningsNumber: number | null;
+  currentOvers?: string | null;
   predictionsRefreshTick: number;
   leaderboard: FanLeaderboardEntry[];
   chatMessages: ChatMessageItem[];
@@ -31,6 +32,7 @@ export default function FanRightRail({
   teamAPct,
   teamBPct,
   inningsNumber,
+  currentOvers,
   predictionsRefreshTick,
   leaderboard,
   chatMessages,
@@ -50,6 +52,7 @@ export default function FanRightRail({
         <QuickPredictionCard
           matchId={matchId}
           inningsNumber={inningsNumber}
+          currentOvers={currentOvers}
           refreshSignal={predictionsRefreshTick}
         />
       )}

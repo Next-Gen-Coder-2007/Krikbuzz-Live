@@ -3,6 +3,7 @@ import { Ball } from "../models/ball.model.js";
 import { Innings } from "../models/innings.model.js";
 import { Match } from "../models/match.model.js";
 import { OverLock } from "../models/overLock.model.js";
+import { User } from "../models/user.model.js";
 import {
   PREDICTION_BUCKETS,
   Prediction,
@@ -351,15 +352,25 @@ export async function getMatchPredictionsState(
   const matchObjectId = new mongoose.Types.ObjectId(matchId);
   const userObjectId = new mongoose.Types.ObjectId(userId);
 
-  const match = await Match.findById(matchObjectId).select("status").lean();
+  // Run independent reads in parallel to avoid stacked Atlas round-trip latency
+  const [match, inningsList, userPredictions] = await Promise.all([
+    Match.findById(matchObjectId).select("status").lean(),
+    Innings.find({ matchId: matchObjectId })
+      .sort({ inningsNumber: 1 })
+      .select("inningsNumber status legalBalls maxOvers")
+      .lean(),
+    Prediction.find({
+      userId: userObjectId,
+      matchId: matchObjectId,
+    })
+      .sort({ inningsNumber: -1, over: -1 })
+      .limit(50)
+      .lean(),
+  ]);
+
   if (!match) {
     throw new ScoringRuleError("Match not found.", 404);
   }
-
-  const inningsList = await Innings.find({ matchId: matchObjectId })
-    .sort({ inningsNumber: 1 })
-    .select("inningsNumber status legalBalls maxOvers")
-    .lean();
 
   const targetInnings =
     (inningsNumberParam !== undefined
@@ -386,14 +397,6 @@ export async function getMatchPredictionsState(
       nextPredictableOver = candidateOver;
     }
   }
-
-  const userPredictions = await Prediction.find({
-    userId: userObjectId,
-    matchId: matchObjectId,
-  })
-    .sort({ inningsNumber: -1, over: -1 })
-    .limit(50)
-    .lean();
 
   const totalUserPoints = userPredictions
     .filter((p) => p.status === "scored")
@@ -441,7 +444,6 @@ export async function getLeaderboard(matchId?: string, limit = 15) {
     scoredCount: number;
     exactHits: number;
     adjacentHits: number;
-    userName: string;
   }>([
     { $match: matchFilter },
     {
@@ -459,32 +461,25 @@ export async function getLeaderboard(matchId?: string, limit = 15) {
     },
     { $sort: { totalPoints: -1, exactHits: -1, scoredCount: 1 } },
     { $limit: safeLimit },
-    {
-      $lookup: {
-        from: "users",
-        localField: "_id",
-        foreignField: "_id",
-        as: "userDoc",
-      },
-    },
-    { $unwind: { path: "$userDoc", preserveNullAndEmptyArrays: true } },
-    {
-      $project: {
-        _id: 1,
-        totalPoints: 1,
-        scoredCount: 1,
-        exactHits: 1,
-        adjacentHits: 1,
-        userName: { $ifNull: ["$userDoc.name", "Fan"] },
-      },
-    },
   ]);
+
+  if (rows.length === 0) {
+    return { leaderboard: [] };
+  }
+
+  // Single indexed batch lookup for user names (faster than $lookup/$unwind on Atlas)
+  const users = await User.find({
+    _id: { $in: rows.map((r) => r._id) },
+  })
+    .select("name")
+    .lean();
+  const nameMap = new Map(users.map((u) => [u._id.toString(), u.name]));
 
   return {
     leaderboard: rows.map((row, idx) => ({
       rank: idx + 1,
       userId: row._id.toString(),
-      name: row.userName,
+      name: nameMap.get(row._id.toString()) ?? "Fan",
       totalPoints: row.totalPoints,
       scoredCount: row.scoredCount,
       exactHits: row.exactHits,
