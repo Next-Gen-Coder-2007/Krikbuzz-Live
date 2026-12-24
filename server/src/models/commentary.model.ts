@@ -43,7 +43,7 @@ const commentarySchema = new Schema(
       type: String,
       required: true,
       trim: true,
-      maxlength: 600,
+      maxlength: 1500,
     },
     generatedBy: {
       type: String,

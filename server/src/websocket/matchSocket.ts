@@ -246,6 +246,20 @@ export function broadcastCommentaryGenerated(
   });
 }
 
+export function broadcastCommentaryAudioReady(
+  matchId: string,
+  audio: { commentaryId: string; eventSequence: number; audioUrl: string } & Record<string, unknown>,
+): void {
+  const cycleId = getMatchCycleId(matchId);
+  broadcastToMatch(matchId, {
+    type: "COMMENTARY_AUDIO_READY",
+    matchId,
+    ...(cycleId ? { cycleId } : {}),
+    eventSequence: audio.eventSequence,
+    audio,
+  });
+}
+
 export function broadcastMatchCompleted(
   matchId: string,
   result: Record<string, unknown>,

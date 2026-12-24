@@ -1,12 +1,14 @@
 import mongoose from "mongoose";
 import { Ball } from "../models/ball.model.js";
 import { Commentary, type CommentaryDocument } from "../models/commentary.model.js";
+import { Innings } from "../models/innings.model.js";
 import { Match } from "../models/match.model.js";
 import {
   broadcastCommentaryGenerated,
   getMatchCycleId,
 } from "../websocket/matchSocket.js";
 import { clearMatchCommentaryQueue, enqueueCommentaryJob } from "./commentary.queue.js";
+import { scheduleCommentaryAudio } from "./commentaryAudio.queue.js";
 import type {
   CommentaryEventContext,
   CommentaryType,
@@ -16,6 +18,8 @@ import {
   generateCommentaryWithGemini,
   isGeminiConfigured,
 } from "./gemini.service.js";
+import { getLeaderboard } from "./prediction.service.js";
+import { buildScorecard } from "./scoring.service.js";
 
 function formatCommentary(doc: CommentaryDocument | (Record<string, unknown> & { _id: mongoose.Types.ObjectId })): FormattedCommentary {
   const createdAt =
@@ -39,6 +43,163 @@ function formatCommentary(doc: CommentaryDocument | (Record<string, unknown> & {
     model: typeof doc.model === "string" ? doc.model : null,
     createdAt,
   };
+}
+
+/**
+ * Generates and persists a Match Overview + Winner + Prediction Leaderboard wrap-up
+ * commentary document for a completed match (idempotent — returns existing if present).
+ */
+export async function generateMatchResultWrapUp(
+  matchId: string,
+  resultOverride?: { summary?: string; endReason?: string | null } & Record<string, unknown>,
+): Promise<FormattedCommentary | null> {
+  if (!mongoose.Types.ObjectId.isValid(matchId)) return null;
+  const matchObjectId = new mongoose.Types.ObjectId(matchId);
+
+  const existing = await Commentary.findOne({
+    matchId: matchObjectId,
+    type: "MATCH_RESULT",
+  })
+    .sort({ eventSequence: -1 })
+    .lean();
+  if (existing) {
+    return formatCommentary(
+      existing as unknown as Record<string, unknown> & { _id: mongoose.Types.ObjectId },
+    );
+  }
+
+  const [match, inningsList, lb, lastBall, scorecard] = await Promise.all([
+    Match.findById(matchObjectId)
+      .select("title teams format venue status result")
+      .populate("teams", "name shortName")
+      .lean(),
+    Innings.find({ matchId: matchObjectId })
+      .sort({ inningsNumber: 1 })
+      .populate("battingTeam", "name shortName")
+      .lean(),
+    getLeaderboard(matchId, 3).catch(() => ({ leaderboard: [] })),
+    Ball.findOne({ matchId: matchObjectId })
+      .sort({ sequence: -1 })
+      .select("sequence over ballInOver")
+      .lean(),
+    buildScorecard(matchId).catch(() => null),
+  ]);
+
+  if (!match) return null;
+
+  const resultObj =
+    resultOverride ??
+    ((match as unknown as { result?: { summary?: string } }).result ?? {});
+  const summaryLine =
+    typeof resultObj.summary === "string" && resultObj.summary.trim()
+      ? resultObj.summary.trim()
+      : "The match has concluded";
+
+  const venuePart = match.venue ? ` at ${match.venue}` : "";
+  const formatPart = match.format ? `${match.format} ` : "";
+  const teamNames = Array.isArray(match.teams)
+    ? match.teams.map((t) => resolveName(t, "Team")).join(" and ")
+    : match.title;
+
+  const scoreLines = inningsList.map((inn) => {
+    const teamName = resolveName(inn.battingTeam, `Team ${inn.inningsNumber}`);
+    const oversStr = `${Math.floor(inn.legalBalls / 6)}.${inn.legalBalls % 6}`;
+    const rr = inn.legalBalls > 0 ? ((inn.totalRuns / inn.legalBalls) * 6).toFixed(2) : "0.00";
+    return `${teamName} posted ${inn.totalRuns} for ${inn.wickets} in ${oversStr} overs, at a run rate of ${rr}`;
+  });
+
+  // Extract top batter & top bowler across the match from real scorecard data
+  const allBatters = (scorecard?.innings ?? []).flatMap((inn) => inn.batting ?? []);
+  const allBowlers = (scorecard?.innings ?? []).flatMap((inn) => inn.bowling ?? []);
+  const topBatter = [...allBatters].sort((a, b) => b.runs - a.runs || a.balls - b.balls)[0];
+  const topBowler = [...allBowlers].sort((a, b) => b.wickets - a.wickets || a.runs - b.runs)[0];
+
+  let standoutsLine = "";
+  if (topBatter && topBatter.runs > 0) {
+    standoutsLine += ` With the bat, ${topBatter.name} led the way with ${topBatter.runs} runs off ${topBatter.balls} balls.`;
+  }
+  if (topBowler && topBowler.wickets > 0) {
+    standoutsLine += ` With the ball, ${topBowler.name} stood out, picking up ${topBowler.wickets} wicket${topBowler.wickets === 1 ? "" : "s"} for ${topBowler.runs} runs.`;
+  }
+
+  const leaderboardLine =
+    lb.leaderboard.length > 0
+      ? ` Turning to our prediction leaderboard... congratulations to ${lb.leaderboard
+          .slice(0, 3)
+          .map((entry, idx) => {
+            const place = ["first place", "second place", "third place"][idx] ?? `rank ${entry.rank}`;
+            return `${entry.name} in ${place} with ${entry.totalPoints} points`;
+          })
+          .join(", ")}.`
+      : " No scored predictions were recorded for this contest.";
+
+  const text = [
+    `Welcome to the post-match wrap-up on Krikbuzz Live.`,
+    `What a ${formatPart}contest we just witnessed${venuePart}, between ${teamNames}.`,
+    `In the end... ${summaryLine}.`,
+    `${scoreLines.join(". In reply, ")}.`,
+    standoutsLine.trim(),
+    leaderboardLine.trim(),
+    `Thank you for joining us on Krikbuzz Live. We'll see you at the next match!`,
+  ]
+    .filter(Boolean)
+    .join(" ");
+
+  const lastInn = inningsList[inningsList.length - 1];
+  const wrapUpSeq = (lastBall?.sequence ?? 0) + 1;
+
+  const created = await Commentary.create({
+    matchId: matchObjectId,
+    inningsNumber: lastInn?.inningsNumber ?? 1,
+    over: lastBall?.over ?? 0,
+    ball: lastBall?.ballInOver ?? 0,
+    eventSequence: wrapUpSeq,
+    type: "MATCH_RESULT",
+    commentary: text.slice(0, 1500),
+    generatedBy: "fallback",
+    status: "published",
+    cycleId: getMatchCycleId(matchId),
+    model: null,
+    attempts: 1,
+    lastError: null,
+  });
+
+  const formatted = formatCommentary(created);
+  broadcastCommentaryGenerated(
+    matchId,
+    formatted as unknown as { eventSequence: number } & Record<string, unknown>,
+  );
+  return formatted;
+}
+
+/**
+ * Generates and broadcasts a rich Match Overview + Winner + Prediction Leaderboard recap
+ * as a MATCH_RESULT commentary item, and synthesizes ElevenLabs HD audio asynchronously.
+ */
+export function scheduleMatchResultWrapUp(
+  matchId: string,
+  result: { summary?: string; endReason?: string | null } & Record<string, unknown>,
+): void {
+  if (!mongoose.Types.ObjectId.isValid(matchId)) return;
+
+  // Delay slightly so the final over's predictions finish scoring before reading the leaderboard
+  const timer = setTimeout(() => {
+    void (async () => {
+      try {
+        const formatted = await generateMatchResultWrapUp(matchId, result);
+        if (formatted) {
+          scheduleCommentaryAudio(matchId, formatted);
+        }
+      } catch (err) {
+        console.warn(
+          `[Commentary] Failed to generate match wrap-up for ${matchId}:`,
+          err instanceof Error ? err.message : err,
+        );
+      }
+    })();
+  }, 1500);
+
+  timer.unref?.();
 }
 
 export function determineCommentaryType(ball: {
@@ -173,6 +334,8 @@ async function processCommentaryJob(ctx: CommentaryEventContext): Promise<void> 
 
     const formatted = formatCommentary(created);
     broadcastCommentaryGenerated(ctx.matchId, formatted as unknown as { eventSequence: number } & Record<string, unknown>);
+    // Non-blocking async ElevenLabs TTS generation (never delays scoring or 2s simulator)
+    scheduleCommentaryAudio(ctx.matchId, formatted);
   } catch (err: unknown) {
     const code = (err as { code?: number })?.code;
     if (code === 11000) {

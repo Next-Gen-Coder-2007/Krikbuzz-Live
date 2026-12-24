@@ -2,6 +2,7 @@ import type { RequestHandler } from "express";
 import mongoose from "mongoose";
 import { getCommentaryQueueStats } from "../services/commentary.queue.js";
 import { getGeminiMetrics } from "../services/gemini.service.js";
+import { getElevenLabsMetrics } from "../services/elevenlabs.service.js";
 import { getRedisMetrics } from "../config/redis.js";
 import { getWebSocketStats } from "../websocket/matchSocket.js";
 
@@ -22,6 +23,7 @@ export const getReadiness: RequestHandler = (_req, res) => {
     commentary: {
       geminiConfigured: gemini.configured,
       geminiModel: gemini.model,
+      elevenlabs: getElevenLabsMetrics(),
       queue: getCommentaryQueueStats(),
     },
     timestamp: new Date().toISOString(),
