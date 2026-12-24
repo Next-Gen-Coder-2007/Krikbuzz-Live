@@ -8,6 +8,8 @@ import { User } from "../models/user.model.js";
 import { getCommentaryQueueStats } from "../services/commentary.queue.js";
 import { getDemoSimulatorStatus } from "../services/demoSimulator.service.js";
 import { getGeminiMetrics } from "../services/gemini.service.js";
+import { getElevenLabsMetrics } from "../services/elevenlabs.service.js";
+import { getBullMQMetrics } from "../queues/bullmq.js";
 import { getWebSocketStats } from "../websocket/matchSocket.js";
 
 export const getAdminStats: RequestHandler = async (_req, res) => {
@@ -158,6 +160,8 @@ export const getAdminStats: RequestHandler = async (_req, res) => {
         simulator: getDemoSimulatorStatus(),
         websocket: getWebSocketStats(),
         gemini: getGeminiMetrics(),
+        elevenlabs: getElevenLabsMetrics(),
+        bullmq: await getBullMQMetrics(),
         commentaryQueue: getCommentaryQueueStats(),
       },
     });

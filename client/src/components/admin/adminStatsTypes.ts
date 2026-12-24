@@ -78,6 +78,45 @@ export interface AdminStatsResponse {
       lastLatencyMs: number | null;
       lastError: string | null;
     };
+    elevenlabs?: {
+      configured: boolean;
+      modelId: string;
+      cachedClips: number;
+      requests: number;
+      successes: number;
+      failures: number;
+      cacheHits: number;
+      droppedStale: number;
+      lastLatencyMs: number | null;
+      lastError: string | null;
+    };
+    bullmq?: {
+      enabled: boolean;
+      error?: string;
+      queues: {
+        commentary: {
+          waiting: number;
+          active: number;
+          completed: number;
+          failed: number;
+          delayed: number;
+        };
+        audio: {
+          waiting: number;
+          active: number;
+          completed: number;
+          failed: number;
+          delayed: number;
+        };
+        matchSummary: {
+          waiting: number;
+          active: number;
+          completed: number;
+          failed: number;
+          delayed: number;
+        };
+      } | null;
+    };
     commentaryQueue: {
       enqueued: number;
       processed: number;

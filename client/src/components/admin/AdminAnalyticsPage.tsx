@@ -252,6 +252,88 @@ export default function AdminAnalyticsPage() {
         </div>
 
         <div className="rounded-xl border border-[#E2E8F0] bg-white p-6 space-y-4 lg:col-span-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="text-sm font-extrabold text-[#111827]">BullMQ Background Queues</h3>
+              <p className="text-xs text-[#64748B]">
+                Redis-backed priority queues for Gemini commentary, ElevenLabs audio, and post-match summaries.
+              </p>
+            </div>
+            <span
+              className={`rounded-full px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wider ${
+                system.bullmq?.enabled && system.bullmq.queues
+                  ? "bg-[#DCFCE7] text-[#15803D]"
+                  : "bg-[#F1F5F9] text-[#475569]"
+              }`}
+            >
+              {system.bullmq?.enabled && system.bullmq.queues ? "Redis Active" : "In-Memory Fallback"}
+            </span>
+          </div>
+
+          {system.bullmq?.queues ? (
+            <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+              {(
+                [
+                  { label: "krikbuzz-commentary", desc: "Gemini AI", data: system.bullmq.queues.commentary },
+                  { label: "krikbuzz-audio", desc: "ElevenLabs HD", data: system.bullmq.queues.audio },
+                  { label: "krikbuzz-match-summary", desc: "Post-Match Wrap-Up", data: system.bullmq.queues.matchSummary },
+                ] as const
+              ).map((q) => (
+                <div key={q.label} className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-4 space-y-3">
+                  <div>
+                    <p className="text-xs font-extrabold text-[#111827]">{q.label}</p>
+                    <p className="text-[11px] font-medium text-[#64748B]">{q.desc}</p>
+                  </div>
+                  <div className="grid grid-cols-5 gap-1.5 text-center tabular-nums">
+                    <div>
+                      <p className="text-[9px] font-bold uppercase text-[#64748B]">Wait</p>
+                      <p className="text-sm font-extrabold text-[#D97706]">{q.data.waiting}</p>
+                    </div>
+                    <div>
+                      <p className="text-[9px] font-bold uppercase text-[#64748B]">Act</p>
+                      <p className="text-sm font-extrabold text-[#2563EB]">{q.data.active}</p>
+                    </div>
+                    <div>
+                      <p className="text-[9px] font-bold uppercase text-[#64748B]">Done</p>
+                      <p className="text-sm font-extrabold text-[#059669]">{q.data.completed}</p>
+                    </div>
+                    <div>
+                      <p className="text-[9px] font-bold uppercase text-[#64748B]">Fail</p>
+                      <p className="text-sm font-extrabold text-[#DC2626]">{q.data.failed}</p>
+                    </div>
+                    <div>
+                      <p className="text-[9px] font-bold uppercase text-[#64748B]">Dly</p>
+                      <p className="text-sm font-extrabold text-[#7C3AED]">{q.data.delayed}</p>
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
+          ) : (
+            <p className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-4 py-3 text-xs text-[#64748B]">
+              {system.bullmq?.error
+                ? `BullMQ metrics unavailable: ${system.bullmq.error}`
+                : "Redis URL not configured — background jobs are using the in-memory fallback queue."}
+            </p>
+          )}
+
+          {system.elevenlabs && (
+            <div className="flex flex-wrap items-center gap-x-5 gap-y-1 border-t border-[#E2E8F0] pt-3 text-xs font-semibold text-[#475569] tabular-nums">
+              <span>
+                ElevenLabs:{" "}
+                <strong className={system.elevenlabs.configured ? "text-[#059669]" : "text-[#64748B]"}>
+                  {system.elevenlabs.configured ? "Enabled" : "Disabled"}
+                </strong>
+              </span>
+              <span>Model: <strong className="text-[#111827]">{system.elevenlabs.modelId}</strong></span>
+              <span>Clips Cached: <strong className="text-[#111827]">{system.elevenlabs.cachedClips}</strong></span>
+              <span>TTS Latency: <strong className="text-[#111827]">{system.elevenlabs.lastLatencyMs !== null ? `${system.elevenlabs.lastLatencyMs}ms` : "—"}</strong></span>
+              <span>Cache Hits: <strong className="text-[#111827]">{system.elevenlabs.cacheHits}</strong></span>
+            </div>
+          )}
+        </div>
+
+        <div className="rounded-xl border border-[#E2E8F0] bg-white p-6 space-y-4 lg:col-span-2">
           <h3 className="text-sm font-extrabold text-[#111827]">Top Teams by Squad Size</h3>
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
             {analytics.topTeamsBySquad.map((t) => (
