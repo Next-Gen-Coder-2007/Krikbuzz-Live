@@ -6,10 +6,13 @@ import { Innings } from "../models/innings.model.js";
 import { formatBall, formatInnings } from "../services/scoring.service.js";
 import {
   initRedis,
+  isRedisConfigured,
   isRedisReady,
   publishMatchEvent,
   subscribeMatchChannel,
   unsubscribeMatchChannel,
+  type RedisMatchEnvelope,
+  type RedisSubscribeStatus,
 } from "../config/redis.js";
 
 type ClientSyncState = "synchronizing" | "live";
@@ -35,6 +38,10 @@ interface MatchClient {
 const rooms = new Map<string, Set<MatchClient>>();
 const matchCycles = new Map<string, string>();
 const lastSeenSeqByMatch = new Map<string, number>();
+const remoteEventQueues = new Map<
+  string,
+  { processing: boolean; queue: RedisMatchEnvelope[] }
+>();
 const ipConnections = new Map<string, number>();
 function getPositiveIntEnv(name: string, fallback: number): number {
   const raw = process.env[name];
@@ -80,7 +87,7 @@ export function getMatchCycleId(matchId: string): string | null {
   return matchCycles.get(matchId) ?? null;
 }
 
-function addClientToRoom(client: MatchClient): Promise<void> {
+function addClientToRoom(client: MatchClient): Promise<RedisSubscribeStatus> {
   let room = rooms.get(client.matchId);
   if (!room) {
     room = new Set<MatchClient>();
@@ -89,8 +96,7 @@ function addClientToRoom(client: MatchClient): Promise<void> {
   room.add(client);
   totalConnections += 1;
   ipConnections.set(client.ip, (ipConnections.get(client.ip) ?? 0) + 1);
-  // Always await (deduplicated in-flight inside redis.ts) so no client reads the replay boundary
-  // before this instance's Redis match channel subscription is guaranteed active.
+  // Always await (deduplicated in-flight inside redis.ts) and return explicit subscribe status
   return subscribeMatchChannel(client.matchId);
 }
 
@@ -108,6 +114,7 @@ function removeClientFromRoom(client: MatchClient): void {
   if (room.size === 0) {
     rooms.delete(client.matchId);
     lastSeenSeqByMatch.delete(client.matchId);
+    remoteEventQueues.delete(client.matchId);
     void unsubscribeMatchChannel(client.matchId);
   }
 }
@@ -279,16 +286,20 @@ export function broadcastChatMessage(
   });
 }
 
-async function recoverCrossInstanceGap(
+async function recoverCrossInstanceGapAll(
   matchId: string,
   fromExclusive: number,
   toExclusive: number,
-): Promise<void> {
-  if (!mongoose.Types.ObjectId.isValid(matchId)) return;
-  try {
+): Promise<number> {
+  if (!mongoose.Types.ObjectId.isValid(matchId)) return fromExclusive;
+  const matchObjectId = new mongoose.Types.ObjectId(matchId);
+  const cycleId = getMatchCycleId(matchId);
+  let cursorSeq = fromExclusive;
+
+  while (cursorSeq < toExclusive - 1) {
     const missingBalls = await Ball.find({
-      matchId: new mongoose.Types.ObjectId(matchId),
-      sequence: { $gt: fromExclusive, $lt: toExclusive },
+      matchId: matchObjectId,
+      sequence: { $gt: cursorSeq, $lt: toExclusive },
     })
       .sort({ sequence: 1 })
       .limit(REPLAY_CHUNK_SIZE)
@@ -298,7 +309,8 @@ async function recoverCrossInstanceGap(
       .populate("wicket.playerOut", "displayName fullName")
       .populate("wicket.fielder", "displayName fullName");
 
-    const cycleId = getMatchCycleId(matchId);
+    if (missingBalls.length === 0) break;
+
     for (const ball of missingBalls) {
       deliverToLocalRoom(
         matchId,
@@ -313,13 +325,80 @@ async function recoverCrossInstanceGap(
         },
         ball.sequence,
       );
+      cursorSeq = ball.sequence;
+      lastSeenSeqByMatch.set(matchId, cursorSeq);
     }
-  } catch (err) {
-    console.warn(
-      `[WS] Failed to recover cross-instance gap match=${matchId} (${fromExclusive + 1}..${toExclusive - 1}):`,
-      err instanceof Error ? err.message : err,
-    );
+
+    if (missingBalls.length < REPLAY_CHUNK_SIZE) break;
+    await new Promise<void>((resolve) => setImmediate(resolve));
   }
+
+  return cursorSeq;
+}
+
+/**
+ * Per-match serialized Redis event processor:
+ * - Processes envelopes for each match strictly one at a time in FIFO order.
+ * - Deduplicates repeated sequence numbers.
+ * - Paginates ALL missing deliveries from MongoDB before delivering the incoming event.
+ * - Advances lastSeenSeqByMatch ONLY after reconciliation completes.
+ */
+function enqueueRemoteMatchEvent(envelope: RedisMatchEnvelope): void {
+  let state = remoteEventQueues.get(envelope.matchId);
+  if (!state) {
+    state = { processing: false, queue: [] };
+    remoteEventQueues.set(envelope.matchId, state);
+  }
+  state.queue.push(envelope);
+
+  if (state.processing) return;
+  state.processing = true;
+
+  void (async () => {
+    try {
+      while (state.queue.length > 0) {
+        const current = state.queue.shift()!;
+        const incomingSeq = current.sequence;
+
+        if (incomingSeq !== null) {
+          const prevSeq = lastSeenSeqByMatch.get(current.matchId) ?? 0;
+
+          // Deduplicate repeated or already-reconciled Redis events
+          if (incomingSeq <= prevSeq) {
+            continue;
+          }
+
+          if (prevSeq > 0 && incomingSeq > prevSeq + 1) {
+            console.warn(
+              `[Redis:sub] Sequence gap detected match=${current.matchId} prev=${prevSeq} got=${incomingSeq}; recovering full range from MongoDB.`,
+            );
+            try {
+              await recoverCrossInstanceGapAll(current.matchId, prevSeq, incomingSeq);
+            } catch (err) {
+              console.warn(
+                `[WS] Cross-instance gap recovery failed match=${current.matchId}:`,
+                err instanceof Error ? err.message : err,
+              );
+            }
+          }
+
+          // Deliver incoming event ONLY after all missing deliveries have been delivered
+          deliverToLocalRoom(current.matchId, current.payload, incomingSeq);
+          const updatedPrev = lastSeenSeqByMatch.get(current.matchId) ?? 0;
+          if (incomingSeq > updatedPrev) {
+            lastSeenSeqByMatch.set(current.matchId, incomingSeq);
+          }
+        } else {
+          deliverToLocalRoom(current.matchId, current.payload, null);
+        }
+      }
+    } finally {
+      state.processing = false;
+      if (state.queue.length === 0 && !rooms.has(envelope.matchId)) {
+        remoteEventQueues.delete(envelope.matchId);
+      }
+    }
+  })();
 }
 
 export function attachMatchWebSocket(
@@ -328,24 +407,7 @@ export function attachMatchWebSocket(
 ): WebSocketServer {
   // Enable cross-instance Redis pub/sub fan-out if REDIS_URL is configured
   initRedis((envelope) => {
-    const incomingSeq = envelope.sequence;
-    if (incomingSeq !== null) {
-      const prevSeq = lastSeenSeqByMatch.get(envelope.matchId) ?? 0;
-      if (prevSeq > 0 && incomingSeq > prevSeq + 1) {
-        console.warn(
-          `[Redis:sub] Sequence gap detected match=${envelope.matchId} prev=${prevSeq} got=${incomingSeq}; recovering from MongoDB.`,
-        );
-        void recoverCrossInstanceGap(envelope.matchId, prevSeq, incomingSeq).finally(() => {
-          deliverToLocalRoom(envelope.matchId, envelope.payload, incomingSeq);
-        });
-        lastSeenSeqByMatch.set(envelope.matchId, incomingSeq);
-        return;
-      }
-      if (incomingSeq > prevSeq) {
-        lastSeenSeqByMatch.set(envelope.matchId, incomingSeq);
-      }
-    }
-    deliverToLocalRoom(envelope.matchId, envelope.payload, incomingSeq);
+    enqueueRemoteMatchEvent(envelope);
   });
 
   const wss = new WebSocketServer({
@@ -444,9 +506,23 @@ export function attachMatchWebSocket(
     });
 
     try {
-      // Step 2: Guarantee Redis pub/sub subscription is active BEFORE reading the replay boundary
-      await subscriptionReady;
+      // Step 2: Guarantee Redis pub/sub subscription status is known BEFORE reading the replay boundary
+      const subStatus = await subscriptionReady;
       if (ws.readyState !== WebSocket.OPEN) return;
+
+      if (isRedisConfigured() && subStatus !== "subscribed") {
+        console.warn(
+          `[WS] Entering degraded mode for match=${matchId}: Redis subscribe status=${subStatus}.`,
+        );
+        safeSend(ws, {
+          type: "resync_required",
+          matchId,
+          reason: subStatus === "failed" ? "redis_subscribe_failed" : "redis_unavailable",
+          degraded: true,
+        });
+        ws.close(1013, "Distributed realtime channel unavailable; please reconnect.");
+        return;
+      }
 
       const matchObjectId = new mongoose.Types.ObjectId(matchId);
       const cycleId = getMatchCycleId(matchId);
@@ -570,32 +646,63 @@ export function attachMatchWebSocket(
         innings: inningsList.map(formatInnings),
       });
 
-      // Step 6: Flush buffered live events in ascending sequence order
-
-      const bufferedBalls = client.buffer
-        .filter(
-          (evt): evt is BufferedEvent & { sequence: number } =>
-            evt.sequence !== null && evt.sequence > lastSentSequence,
-        )
-        .sort((a, b) => a.sequence - b.sequence);
-      const bufferedOthers = client.buffer.filter((evt) => evt.sequence === null);
-      client.buffer = [];
-
+      // Step 6: Flush buffered live events in STRICT CONTIGUOUS ascending sequence order
+      // If a gap appears inside the buffer, recover the missing range from MongoDB BEFORE switching to live.
       const flushedSequences = new Set<number>();
-      for (const evt of bufferedBalls) {
-        if (flushedSequences.has(evt.sequence)) continue;
-        flushedSequences.add(evt.sequence);
-        safeSend(ws, evt.payload);
-        if (evt.sequence > lastSentSequence) {
+      let drainPass = 0;
+
+      while (client.buffer.length > 0 && drainPass < MAX_CATCHUP_PASSES) {
+        drainPass += 1;
+        const bufferedBalls = client.buffer
+          .filter(
+            (evt): evt is BufferedEvent & { sequence: number } =>
+              evt.sequence !== null && evt.sequence > lastSentSequence,
+          )
+          .sort((a, b) => a.sequence - b.sequence);
+        const bufferedOthers = client.buffer.filter((evt) => evt.sequence === null);
+        client.buffer = [];
+
+        for (const evt of bufferedBalls) {
+          if (ws.readyState !== WebSocket.OPEN) return;
+          if (flushedSequences.has(evt.sequence) || evt.sequence <= lastSentSequence) {
+            continue;
+          }
+
+          // Verify strict sequence continuity before delivering this buffered event
+          if (evt.sequence !== lastSentSequence + 1) {
+            const recoveredTo = await replayBallsRange(lastSentSequence, evt.sequence - 1);
+            if (ws.readyState !== WebSocket.OPEN) return;
+            if (recoveredTo > lastSentSequence) {
+              lastSentSequence = recoveredTo;
+            }
+            if (evt.sequence !== lastSentSequence + 1) {
+              // Gap could not be closed yet; keep client in synchronizing mode and request explicit resync
+              client.buffer = [];
+              client.state = "live";
+              safeSend(ws, {
+                type: "resync_required",
+                matchId,
+                ...(cycleId ? { cycleId } : {}),
+                missedFrom: lastSentSequence + 1,
+                missedTo: evt.sequence - 1,
+                latestSequence: Math.max(latestSequence, evt.sequence, client.highWaterSequence),
+                reason: "buffer_continuity_gap",
+              });
+              return;
+            }
+          }
+
+          flushedSequences.add(evt.sequence);
+          safeSend(ws, evt.payload);
           lastSentSequence = evt.sequence;
+        }
+
+        for (const evt of bufferedOthers) {
+          safeSend(ws, evt.payload);
         }
       }
 
-      for (const evt of bufferedOthers) {
-        safeSend(ws, evt.payload);
-      }
-
-      // Step 7: Switch connection into normal live mode
+      // Step 7: Switch connection into normal live mode ONLY after continuity is verified
       client.state = "live";
     } catch (err) {
       client.buffer = [];

@@ -532,15 +532,16 @@ export default function Dashboard() {
       setScorecard((prev) => (prev ? { ...prev, innings: [] } : null));
     },
     onResyncRequired: () => {
-      if (activeMatchIdRef.current) {
-        void recoverMatchStateViaRest(activeMatchIdRef.current).then((res) => {
-          if (res) {
-            if (res.seqs.length > 0) markSequencesSeen(res.seqs);
-            if (res.maxSeq > 0) setLastSequence(res.maxSeq);
-          }
-        });
-        void fetchCommentary(activeMatchIdRef.current, 1, false);
-      }
+      const matchId = activeMatchIdRef.current;
+      if (!matchId) return Promise.resolve();
+      return recoverMatchStateViaRest(matchId).then((res) => {
+        if (!res) {
+          throw new Error("Match recovery returned empty state.");
+        }
+        if (res.seqs.length > 0) markSequencesSeen(res.seqs);
+        if (res.maxSeq > 0) setLastSequence(res.maxSeq);
+        void fetchCommentary(matchId, 1, false);
+      });
     },
   });
 

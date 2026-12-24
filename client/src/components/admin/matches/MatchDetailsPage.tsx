@@ -283,37 +283,35 @@ export default function MatchDetailsPage() {
     onCommentary: handleWsCommentary,
     onMatchCompleted: handleWsMatchCompleted,
     onResyncRequired: () => {
-      if (!id) return;
+      if (!id) return Promise.resolve();
       const since = lastKnownSeqRef.current;
-      void Promise.all([
+      return Promise.all([
         api.get<{ balls: LiveBall[] }>(`/matches/${id}/balls?since=${since}`),
         api.get<MatchScorecard>(`/matches/${id}/scorecard`),
-      ])
-        .then(([replayRes, scRes]) => {
-          setScorecard(scRes.data);
-          setInningsList(scRes.data.innings);
-          const scMaxSeq = scRes.data.innings.reduce(
-            (max, inn) => Math.max(max, inn.lastBallSequence ?? 0),
-            0,
-          );
-          const replayMaxSeq = replayRes.data.balls.reduce(
-            (max, b) => Math.max(max, b.sequence),
-            0,
-          );
-          const maxSeq = Math.max(since, scMaxSeq, replayMaxSeq);
-          lastKnownSeqRef.current = maxSeq;
-          if (replayRes.data.balls.length > 0) {
-            setRecentBalls((prev) => {
-              const dedup = new Map(prev.map((b) => [b.sequence, b]));
-              for (const b of replayRes.data.balls) dedup.set(b.sequence, b);
-              return Array.from(dedup.values()).sort((a, b) => b.sequence - a.sequence);
-            });
-            markSequencesSeen(replayRes.data.balls.map((b) => b.sequence));
-          }
-          if (maxSeq > 0) setLastSequence(maxSeq);
-        })
-        .catch(() => {});
-      void fetchCommentary(id, 1, false);
+      ]).then(([replayRes, scRes]) => {
+        setScorecard(scRes.data);
+        setInningsList(scRes.data.innings);
+        const scMaxSeq = scRes.data.innings.reduce(
+          (max, inn) => Math.max(max, inn.lastBallSequence ?? 0),
+          0,
+        );
+        const replayMaxSeq = replayRes.data.balls.reduce(
+          (max, b) => Math.max(max, b.sequence),
+          0,
+        );
+        const maxSeq = Math.max(since, scMaxSeq, replayMaxSeq);
+        lastKnownSeqRef.current = maxSeq;
+        if (replayRes.data.balls.length > 0) {
+          setRecentBalls((prev) => {
+            const dedup = new Map(prev.map((b) => [b.sequence, b]));
+            for (const b of replayRes.data.balls) dedup.set(b.sequence, b);
+            return Array.from(dedup.values()).sort((a, b) => b.sequence - a.sequence);
+          });
+          markSequencesSeen(replayRes.data.balls.map((b) => b.sequence));
+        }
+        if (maxSeq > 0) setLastSequence(maxSeq);
+        void fetchCommentary(id, 1, false);
+      });
     },
   });
 

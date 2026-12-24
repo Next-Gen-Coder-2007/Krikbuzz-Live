@@ -188,20 +188,18 @@ export default function LiveControlPage() {
     },
     onResyncRequired: () => {
       const matchId = activeMatchIdRef.current;
-      if (!matchId) return;
-      void recoverMatchViaRest(matchId, lastKnownSeqRef.current)
-        .then((res) => {
-          if (activeMatchIdRef.current !== matchId) return;
-          setInningsList(res.scorecard.innings);
-          setScorecard(res.scorecard);
-          if (res.missedBalls.length > 0) {
-            setRecentBalls((prev) => mergeBallsBySequence(prev, res.missedBalls).slice(0, 30));
-          }
-          lastKnownSeqRef.current = res.maxSequence;
-          if (res.recoveredSeqs.length > 0) markSequencesSeen(res.recoveredSeqs);
-          if (res.maxSequence > 0) setLastSequence(res.maxSequence);
-        })
-        .catch(() => {});
+      if (!matchId) return Promise.resolve();
+      return recoverMatchViaRest(matchId, lastKnownSeqRef.current).then((res) => {
+        if (activeMatchIdRef.current !== matchId) return;
+        setInningsList(res.scorecard.innings);
+        setScorecard(res.scorecard);
+        if (res.missedBalls.length > 0) {
+          setRecentBalls((prev) => mergeBallsBySequence(prev, res.missedBalls).slice(0, 30));
+        }
+        lastKnownSeqRef.current = res.maxSequence;
+        if (res.recoveredSeqs.length > 0) markSequencesSeen(res.recoveredSeqs);
+        if (res.maxSequence > 0) setLastSequence(res.maxSequence);
+      });
     },
   });
 

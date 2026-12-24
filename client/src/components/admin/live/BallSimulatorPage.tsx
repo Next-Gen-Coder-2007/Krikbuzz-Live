@@ -343,9 +343,9 @@ export default function BallSimulatorPage() {
     onReset: handleWsReset,
     onResyncRequired: () => {
       const matchId = activeMatchIdRef.current;
-      if (!matchId) return;
-      void recoverMatchViaRest(matchId, lastKnownSeqRef.current)
-        .then((res) => {
+      if (!matchId) return Promise.resolve();
+      const recoveryPromise = recoverMatchViaRest(matchId, lastKnownSeqRef.current).then(
+        (res) => {
           if (activeMatchIdRef.current !== matchId) return;
           setInningsList(res.scorecard.innings);
           setScorecard(res.scorecard);
@@ -359,9 +359,10 @@ export default function BallSimulatorPage() {
           lastKnownSeqRef.current = res.maxSequence;
           if (res.recoveredSeqs.length > 0) markSequencesSeen(res.recoveredSeqs);
           if (res.maxSequence > 0) setLastSequence(res.maxSequence);
-        })
-        .catch(() => {});
-      void fetchCommentary(matchId, 1, false);
+          void fetchCommentary(matchId, 1, false);
+        },
+      );
+      return recoveryPromise;
     },
   });
 

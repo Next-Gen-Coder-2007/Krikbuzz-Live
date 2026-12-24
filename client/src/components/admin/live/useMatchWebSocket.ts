@@ -6,6 +6,7 @@ export type WsStatus = "disconnected" | "connecting" | "connected" | "reconnecti
 const MAX_SEEN_SEQUENCES = 1000;
 const MAX_PENDING_BALLS = 200;
 const GAP_RESYNC_DELAY_MS = 1500;
+const MAX_RECOVERY_RETRIES = 4;
 
 export interface ChatMessageItem {
   id: string;
@@ -184,8 +185,8 @@ export function useMatchWebSocket({
       cycleIdRef.current = incomingCycleId;
     };
 
-    const triggerResync = (targetSeq: number) => {
-      if (recoveringRef.current) return;
+    const triggerResync = (targetSeq: number, attempt = 0) => {
+      if (attempt === 0 && recoveringRef.current) return;
       clearGapTimer();
       clearRecoverySafetyTimer();
       recoveringRef.current = true;
@@ -195,11 +196,30 @@ export function useMatchWebSocket({
       // buffer incoming live WS deliveries while REST recovery runs.
       const maybePromise = callbacksRef.current.onResyncRequired?.(targetSeq);
       if (maybePromise && typeof (maybePromise as Promise<void>).then === "function") {
-        void (maybePromise as Promise<void>).finally(() => {
-          if (!disposed && activeMatchIdRef.current === subscribedMatchId) {
-            finishRecovery();
-          }
-        });
+        (maybePromise as Promise<void>)
+          .then(() => {
+            if (!disposed && activeMatchIdRef.current === subscribedMatchId) {
+              finishRecovery();
+            }
+          })
+          .catch(() => {
+            if (disposed || activeMatchIdRef.current !== subscribedMatchId) return;
+            // Failed REST recovery: STAY in recovering mode and retry with bounded exponential backoff
+            if (attempt < MAX_RECOVERY_RETRIES) {
+              const backoffMs = Math.min(8000, 1000 * 2 ** attempt);
+              recoverySafetyTimerRef.current = window.setTimeout(() => {
+                if (!disposed && activeMatchIdRef.current === subscribedMatchId) {
+                  triggerResync(lastContiguousSeqRef.current, attempt + 1);
+                }
+              }, backoffMs);
+            } else {
+              // Recovery retries exhausted: close socket so reconnect replays from lastContiguousSeqRef
+              pendingBallsRef.current.clear();
+              recoveringRef.current = false;
+              setIsRecovering(false);
+              activeSocket?.close();
+            }
+          });
       } else {
         // Safety net for synchronous callers: auto-exit recovery after 5s if not explicitly completed
         recoverySafetyTimerRef.current = window.setTimeout(() => {
@@ -323,18 +343,24 @@ export function useMatchWebSocket({
                 ? data.innings
                 : undefined;
 
-            // While REST recovery is running, buffer every incoming live ball cleanly — never overlap
+            // While REST recovery is running, buffer incoming live balls up to MAX_PENDING_BALLS.
+            // NEVER delete the lowest pending event — if capacity is reached, close and reconnect
+            // cleanly from lastContiguousSeqRef so MongoDB replays every missed ball in order.
             if (recoveringRef.current) {
               if (!pendingBallsRef.current.has(seq)) {
+                if (pendingBallsRef.current.size >= MAX_PENDING_BALLS) {
+                  pendingBallsRef.current.clear();
+                  clearRecoverySafetyTimer();
+                  recoveringRef.current = false;
+                  setIsRecovering(false);
+                  socket.close();
+                  return;
+                }
                 pendingBallsRef.current.set(seq, {
                   ball: data.ball,
                   innings: inningsPayload,
                   isReplay,
                 });
-                if (pendingBallsRef.current.size > MAX_PENDING_BALLS) {
-                  const lowest = Math.min(...pendingBallsRef.current.keys());
-                  pendingBallsRef.current.delete(lowest);
-                }
               }
               return;
             }
@@ -354,20 +380,25 @@ export function useMatchWebSocket({
               return;
             }
 
-            pendingBallsRef.current.set(seq, {
-              ball: data.ball,
-              innings: inningsPayload,
-              isReplay,
-            });
-
             if (seq === lastContiguousSeqRef.current + 1) {
+              pendingBallsRef.current.set(seq, {
+                ball: data.ball,
+                innings: inningsPayload,
+                isReplay,
+              });
               drainPending();
             } else {
               // Gap detected: do NOT advance lastContiguousSeqRef past the missing sequence!
-              if (pendingBallsRef.current.size > MAX_PENDING_BALLS) {
-                triggerResync(seq);
+              // Stop accepting additional out-of-order events once capacity is reached and trigger recovery.
+              if (pendingBallsRef.current.size >= MAX_PENDING_BALLS) {
+                triggerResync(lastContiguousSeqRef.current);
               } else {
-                scheduleGapRecovery(seq);
+                pendingBallsRef.current.set(seq, {
+                  ball: data.ball,
+                  innings: inningsPayload,
+                  isReplay,
+                });
+                scheduleGapRecovery(lastContiguousSeqRef.current);
               }
             }
           } else if (

@@ -16,8 +16,10 @@ let pubClient: Redis | null = null;
 let subClient: Redis | null = null;
 let initialized = false;
 let matchEventHandler: ((envelope: RedisMatchEnvelope) => void) | null = null;
+export type RedisSubscribeStatus = "subscribed" | "unavailable" | "failed";
+
 const subscribedChannels = new Set<string>();
-const pendingSubscriptions = new Map<string, Promise<void>>();
+const pendingSubscriptions = new Map<string, Promise<RedisSubscribeStatus>>();
 const lastPublishedSeqByMatch = new Map<string, number>();
 
 const redisMetrics = {
@@ -25,8 +27,11 @@ const redisMetrics = {
   publishSuccesses: 0,
   publishFailures: 0,
   publishSkippedUnavailable: 0,
+  subscribeFailures: 0,
   lastPublishError: null as string | null,
   lastPublishErrorAt: null as string | null,
+  lastSubscribeError: null as string | null,
+  lastSubscribeErrorAt: null as string | null,
 };
 
 export function getRedisMetrics() {
@@ -117,31 +122,45 @@ export function initRedis(
   console.log("Redis pub/sub & distributed rate limiter initialized.");
 }
 
-export async function subscribeMatchChannel(matchId: string): Promise<void> {
-  if (!subClient) return;
+export async function subscribeMatchChannel(
+  matchId: string,
+): Promise<RedisSubscribeStatus> {
+  if (!isRedisConfigured() || !subClient) return "unavailable";
   const channel = `${CHANNEL_PREFIX}${matchId}`;
-  if (subscribedChannels.has(channel)) return;
+  if (subscribedChannels.has(channel)) return "subscribed";
 
   const inFlight = pendingSubscriptions.get(channel);
   if (inFlight) {
-    await inFlight;
-    return;
+    return inFlight;
   }
 
-  const subPromise = (async () => {
+  if (subClient.status !== "ready") {
+    console.warn(
+      `[Redis:sub] Client not ready (${subClient.status}) while subscribing to ${channel}.`,
+    );
+    return "unavailable";
+  }
+
+  const subPromise: Promise<RedisSubscribeStatus> = (async () => {
     try {
       await subClient.subscribe(channel);
       subscribedChannels.add(channel);
+      return "subscribed";
     } catch (err) {
       subscribedChannels.delete(channel);
-      console.warn("[Redis:sub] Failed to subscribe:", err instanceof Error ? err.message : err);
+      redisMetrics.subscribeFailures += 1;
+      const msg = err instanceof Error ? err.message : String(err);
+      redisMetrics.lastSubscribeError = msg;
+      redisMetrics.lastSubscribeErrorAt = new Date().toISOString();
+      console.warn(`[Redis:sub] Failed to subscribe to ${channel}: ${msg}`);
+      return "failed";
     } finally {
       pendingSubscriptions.delete(channel);
     }
   })();
 
   pendingSubscriptions.set(channel, subPromise);
-  await subPromise;
+  return subPromise;
 }
 
 export async function unsubscribeMatchChannel(matchId: string): Promise<void> {
