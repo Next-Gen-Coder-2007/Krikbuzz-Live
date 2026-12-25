@@ -1,7 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
-import { ArrowLeft, Radio } from "lucide-react";
+import { ArrowLeft, Radio, WifiOff } from "lucide-react";
 import { api, getApiErrorMessage } from "../api/client.ts";
+import {
+  loadOfflineScorecard,
+  saveOfflineScorecard,
+} from "../services/offlineScorecard.service.ts";
 import Loader from "../components/Loader.tsx";
 import AskMatchPanel from "../components/admin/live/AskMatchPanel.tsx";
 import LiveChatPanel from "../components/admin/live/LiveChatPanel.tsx";
@@ -83,6 +87,10 @@ export default function Dashboard() {
   const [summaryModalOpen, setSummaryModalOpen] = useState(false);
   const [elevenLabsVoiceEnabled, setElevenLabsVoiceEnabled] = useState(true);
   const [geminiAiEnabled, setGeminiAiEnabled] = useState(true);
+  const [isOffline, setIsOffline] = useState(
+    () => typeof navigator !== "undefined" && !navigator.onLine,
+  );
+  const [offlineCachedAt, setOfflineCachedAt] = useState<string | null>(null);
 
   const warnedRef = useRef(false);
   const activeMatchIdRef = useRef<string | null>(null);
@@ -639,6 +647,61 @@ export default function Dashboard() {
     void fetchCommentary(selectedMatchId, 1, false);
   }, [selectedMatchId, fetchMatchState, fetchCommentary, markSequencesSeen, setLastSequence]);
 
+  // Track online/offline state and automatically re-sync missed balls when reconnected
+  useEffect(() => {
+    const handleOffline = () => setIsOffline(true);
+    const handleOnline = () => {
+      setIsOffline(false);
+      setOfflineCachedAt(null);
+      const matchId = activeMatchIdRef.current;
+      if (matchId) {
+        void fetchMatchState(matchId).then((res) => {
+          if (activeMatchIdRef.current !== matchId || !res) return;
+          if (res.seqs.length > 0) markSequencesSeen(res.seqs);
+          if (res.maxSeq > 0) setLastSequence(res.maxSeq);
+        });
+        void fetchCommentary(matchId, 1, false);
+      }
+    };
+    window.addEventListener("offline", handleOffline);
+    window.addEventListener("online", handleOnline);
+    return () => {
+      window.removeEventListener("offline", handleOffline);
+      window.removeEventListener("online", handleOnline);
+    };
+  }, [fetchMatchState, fetchCommentary, markSequencesSeen, setLastSequence]);
+
+  // Persist live scorecard snapshot to IndexedDB for offline PWA viewing
+  useEffect(() => {
+    if (!selectedMatchId || (!scorecard && inningsList.length === 0)) return;
+    const savedAt = new Date().toISOString();
+    void saveOfflineScorecard({
+      matchId: selectedMatchId,
+      scorecard,
+      inningsList,
+      recentBalls: recentBalls.slice(-30),
+      lastSequence: lastKnownSeqRef.current,
+      savedAt,
+    });
+  }, [selectedMatchId, scorecard, inningsList, recentBalls]);
+
+  // Hydrate cached scorecard from IndexedDB when offline
+  useEffect(() => {
+    if (!selectedMatchId || !isOffline) return;
+    let active = true;
+    void loadOfflineScorecard(selectedMatchId).then((cached) => {
+      if (!active || !cached) return;
+      if (cached.inningsList.length > 0) setInningsList(cached.inningsList);
+      if (cached.scorecard) setScorecard(cached.scorecard);
+      if (cached.recentBalls.length > 0) setRecentBalls(cached.recentBalls);
+      if (cached.lastSequence > 0) lastKnownSeqRef.current = cached.lastSequence;
+      setOfflineCachedAt(cached.savedAt);
+    });
+    return () => {
+      active = false;
+    };
+  }, [selectedMatchId, isOffline]);
+
   const handleLogout = async () => {
     setLoggingOut(true);
     try {
@@ -869,6 +932,23 @@ export default function Dashboard() {
                     </span>
                   )}
                 </div>
+
+                {isOffline && (
+                  <div
+                    role="status"
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#F59E0B] bg-[#FFFBEB] px-3.5 py-2 text-xs font-bold text-[#92400E]"
+                  >
+                    <span className="inline-flex items-center gap-2">
+                      <WifiOff className="h-3.5 w-3.5 shrink-0" strokeWidth={2.25} />
+                      Offline mode — showing cached scorecard
+                    </span>
+                    {offlineCachedAt && (
+                      <span className="text-[11px] font-semibold tabular-nums">
+                        Saved {new Date(offlineCachedAt).toLocaleTimeString()} · will auto-sync on reconnect
+                      </span>
+                    )}
+                  </div>
+                )}
 
                 <FanMatchHero
                   match={selectedMatch}
