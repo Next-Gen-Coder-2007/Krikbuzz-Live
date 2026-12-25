@@ -94,6 +94,43 @@ Executed against the live Krikbuzz Live server (`http://localhost:5000`), MongoD
 | **Redis Distributed Lock Contention** | `20` concurrent `SET NX PX` racers | **1 winner, 19 losers** | `0` | Atomic |
 | **Redis Lua Rate Limiter Atomicity** | `50` parallel requests (limit `10`) | **10 allowed, 40 blocked** | `0` | Atomic |
 
+### Live 50-Client Ball Fan-Out Proof (`VERIFY_LIVE=1 node tests/ws.load.mjs`)
+```json
+{
+  "clients": 50,
+  "opened": 50,
+  "snapshots": 50,
+  "ok": 50,
+  "errors": 0,
+  "snapshotElapsedMs": 3542,
+  "liveBallFanout": {
+    "sequence": 10,
+    "delivered": 50,
+    "expected": 50,
+    "duplicates": 0,
+    "outOfOrder": 0,
+    "fanoutSpreadMs": {
+      "p50": 2.1,
+      "p95": 3.97,
+      "max": 4.1
+    },
+    "withinOneSecond": true
+  }
+}
+```
+
+### API Integration Tests (`node tests/api.integration.mjs`) — 7 / 7 Passed
+
+| Test | Result | Latency |
+|---|---|---|
+| `POST /api/auth/signup` returns `{ token, user }` | **PASS** (`201 OK`) | `710 ms` |
+| `POST /api/auth/login` returns `{ token, user }` | **PASS** (`200 OK`) | `383 ms` |
+| Fan cannot access `POST /api/simulator/start` | **PASS** (`403 Forbidden`) | `87 ms` |
+| `GET /api/matches/demo/balls?since=0` returns `balls[]` | **PASS** (`200 OK`, `8 balls`) | `207 ms` |
+| `POST /api/matches/demo/chat` (abusive) returns `422` | **PASS** (`422 Rejected`) | `174 ms` |
+| `POST /api/matches/demo/ask` returns `{ answer }` | **PASS** (`200 OK`) | `469 ms` |
+| `GET /api/matches/demo/predictions?innings=1` | **PASS** (`200 OK`, `status=live`) | `159 ms` |
+
 ### Exact Live Replay Proof (`matchId: 6b2d1f95814ba95acf327892`)
 ```json
 {

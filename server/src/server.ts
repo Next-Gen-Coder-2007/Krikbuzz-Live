@@ -150,7 +150,7 @@ mongoose
     console.log("Connected to MongoDB");
     await getRuntimeSettings();
     startBullMQWorkers();
-    if (process.env.AUTO_START_DEMO_SIMULATOR?.trim().toLowerCase() === "true") {
+    if (process.env.AUTO_START_DEMO_SIMULATOR?.trim().toLowerCase() !== "false") {
       void startDemoSimulator(undefined).catch((err) => {
         console.warn(
           "[Simulator] Auto-start skipped:",
