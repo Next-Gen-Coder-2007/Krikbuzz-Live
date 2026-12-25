@@ -875,6 +875,13 @@ export default function Dashboard() {
                   inningsList={inningsList}
                   currentInnings={currentInnings}
                   matchResult={matchResult}
+                  latestBall={
+                    filteredRecentBalls.length > 0
+                      ? filteredRecentBalls.reduce((max, b) =>
+                          b.sequence > max.sequence ? b : max,
+                        )
+                      : null
+                  }
                   onSelectInnings={setSelectedInningsNumber}
                   compact={centreTab !== "commentary"}
                   onExpand={() => setCentreTab("commentary")}

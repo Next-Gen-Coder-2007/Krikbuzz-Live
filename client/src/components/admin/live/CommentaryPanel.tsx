@@ -59,7 +59,7 @@ export default function CommentaryPanel({
   loadingMore,
   onLoadMore,
 }: CommentaryPanelProps) {
-  const [autoScroll, setAutoScroll] = useState(true);
+  const [autoScroll, setAutoScroll] = useState(false);
   const topRef = useRef<HTMLDivElement | null>(null);
   const prevTopIdRef = useRef<string | null>(null);
 
