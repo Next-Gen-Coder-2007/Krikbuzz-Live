@@ -81,9 +81,11 @@ export default function Dashboard() {
   const [leaderboard, setLeaderboard] = useState<FanLeaderboardEntry[]>([]);
   const [scorecardModalOpen, setScorecardModalOpen] = useState(false);
   const [summaryModalOpen, setSummaryModalOpen] = useState(false);
+  const [elevenLabsVoiceEnabled, setElevenLabsVoiceEnabled] = useState(true);
 
   const warnedRef = useRef(false);
   const activeMatchIdRef = useRef<string | null>(null);
+  const prevSelectedMatchIdRef = useRef<string | null>(null);
   const playerLookupRef = useRef<(id: string) => string>(() => "Unknown");
   const location = useLocation();
   const navigate = useNavigate();
@@ -149,6 +151,32 @@ export default function Dashboard() {
   }, [routeMatchId]);
 
   activeMatchIdRef.current = selectedMatchId;
+
+  // Respect admin ElevenLabs voice toggle from public settings
+  useEffect(() => {
+    let active = true;
+    const loadPublicSettings = () => {
+      api
+        .get<{ elevenLabsVoiceEnabled?: boolean }>("/settings/public")
+        .then(({ data }) => {
+          if (!active) return;
+          const enabled = data.elevenLabsVoiceEnabled !== false;
+          setElevenLabsVoiceEnabled(enabled);
+          if (!enabled) {
+            voiceRef.current.disable();
+          }
+        })
+        .catch(() => {
+          // Keep current state if public settings temporarily unreachable
+        });
+    };
+    loadPublicSettings();
+    const timer = window.setInterval(loadPublicSettings, 15_000);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, []);
 
   // Verify auth session
   useEffect(() => {
@@ -378,7 +406,7 @@ export default function Dashboard() {
   }, []);
 
   const fetchCommentary = useCallback(
-    async (matchId: string, page = 1, append = false) => {
+    async (matchId: string, page = 1, append = false, attempt = 0) => {
       if (append) {
         setLoadingMoreCommentary(true);
       } else {
@@ -393,13 +421,26 @@ export default function Dashboard() {
         setCommentaryPage(data.pagination.page);
         setCommentaryTotalPages(data.pagination.totalPages);
         setCommentaryItems((prev) => {
+          // Always merge with any live WS commentary that arrived while the GET was in flight
+          const seen = new Set(data.commentary.map((c) => c.id));
+          if (!append && prev.length > 0) {
+            const merged = [...prev.filter((c) => !seen.has(c.id)), ...data.commentary];
+            return merged.sort((a, b) => b.eventSequence - a.eventSequence);
+          }
           if (!append) return data.commentary;
-          const seen = new Set(prev.map((c) => c.id));
-          const merged = [...prev, ...data.commentary.filter((c) => !seen.has(c.id))];
+          const prevSeen = new Set(prev.map((c) => c.id));
+          const merged = [...prev, ...data.commentary.filter((c) => !prevSeen.has(c.id))];
           return merged.sort((a, b) => b.eventSequence - a.eventSequence);
         });
       } catch {
-        // Commentary errors must never disrupt the scoreboard
+        // Retry once on transient failure (e.g. cold connection/rate-limit) without wiping existing commentary
+        if (!append && attempt < 1 && activeMatchIdRef.current === matchId) {
+          window.setTimeout(() => {
+            if (activeMatchIdRef.current === matchId) {
+              void fetchCommentary(matchId, page, append, attempt + 1);
+            }
+          }, 1200);
+        }
       } finally {
         if (activeMatchIdRef.current === matchId) {
           setLoadingCommentary(false);
@@ -568,15 +609,20 @@ export default function Dashboard() {
   });
 
   useEffect(() => {
-    lastKnownSeqRef.current = 0;
-    setInitialStateReady(false);
-    setInningsList([]);
-    setRecentBalls([]);
-    setScorecard(null);
-    setSelectedInningsNumber(null);
-    setCommentaryItems([]);
-    setCommentaryPage(1);
-    setCommentaryTotalPages(1);
+    const matchChanged = prevSelectedMatchIdRef.current !== selectedMatchId;
+    prevSelectedMatchIdRef.current = selectedMatchId;
+
+    if (matchChanged) {
+      lastKnownSeqRef.current = 0;
+      setInitialStateReady(false);
+      setInningsList([]);
+      setRecentBalls([]);
+      setScorecard(null);
+      setSelectedInningsNumber(null);
+      setCommentaryItems([]);
+      setCommentaryPage(1);
+      setCommentaryTotalPages(1);
+    }
 
     if (!selectedMatchId) return;
     void fetchMatchState(selectedMatchId).then((res) => {
@@ -888,8 +934,12 @@ export default function Dashboard() {
                     onOpenSummaryModal={() => setSummaryModalOpen(true)}
                     onCloseSummaryModal={() => setSummaryModalOpen(false)}
                     voicePlayer={
-                      selectedMatch.status === "live" ||
-                      (selectedMatch.status === "completed" && voice.enabled) ? (
+                      !elevenLabsVoiceEnabled ? (
+                        <div className="rounded-2xl border border-[#E2E8F0] bg-[#F8FAFC] px-4 py-3 text-xs font-semibold text-[#64748B]">
+                          Voice commentary is currently disabled by admin.
+                        </div>
+                      ) : selectedMatch.status === "live" ||
+                        (selectedMatch.status === "completed" && voice.enabled) ? (
                         <VoiceCommentaryPlayer
                           supported={voice.supported}
                           enabled={voice.enabled}

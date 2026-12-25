@@ -16,6 +16,7 @@ import {
   isElevenLabsConfigured,
   synthesizeCommentaryAudio,
 } from "../services/elevenlabs.service.js";
+import { getRuntimeSettings } from "../services/settings.service.js";
 import { resolveMatchIdOrDemo } from "../services/demoSimulator.service.js";
 
 const commentaryQuerySchema = z.object({
@@ -65,8 +66,14 @@ export const getCommentaryAudio: RequestHandler = async (req, res) => {
   }
 
   try {
+    const settings = await getRuntimeSettings();
+    if (!settings.elevenLabsVoiceEnabled) {
+      res.status(503).json({ error: "Voice commentary is disabled by admin." });
+      return;
+    }
+
     const resolvedMatchId = await resolveMatchIdOrDemo(matchId);
-    const clip = getCachedCommentaryAudio(commentaryId);
+    const clip = await getCachedCommentaryAudio(commentaryId);
     if (!clip || clip.matchId !== resolvedMatchId) {
       res.status(404).json({ error: "Commentary audio clip is not available or expired." });
       return;
@@ -90,6 +97,12 @@ export const getMatchResultAudio: RequestHandler = async (req, res) => {
   }
 
   try {
+    const settings = await getRuntimeSettings();
+    if (!settings.elevenLabsVoiceEnabled) {
+      res.status(503).json({ error: "Voice commentary is disabled by admin." });
+      return;
+    }
+
     const resolvedMatchId = await resolveMatchIdOrDemo(matchId);
     if (!mongoose.Types.ObjectId.isValid(resolvedMatchId)) {
       res.status(400).json({ error: "Invalid match ID." });
@@ -123,7 +136,7 @@ export const getMatchResultAudio: RequestHandler = async (req, res) => {
       commentaryText = doc.commentary;
     }
 
-    let clip = getCachedCommentaryAudio(commentaryId);
+    let clip = await getCachedCommentaryAudio(commentaryId);
 
     if (!clip) {
       if (!isElevenLabsConfigured()) {
