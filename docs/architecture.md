@@ -151,7 +151,7 @@ Implemented in `server/src/queues/bullmq.ts` and `server/src/queues/workers.ts`.
 
 | Queue Name | Job Purpose | Deterministic `jobId` (Dedup) | Attempts & Backoff | Default Concurrency | Env Override |
 |---|---|---|---|---|---|
-| `krikbuzz-commentary` | Gemini AI / fallback commentary | `commentary__<matchId>__<seq>__<type>` | `1` (`BALL_COMMENTARY`) / `2` (key events), exp `1000ms` | `2` (max `8`) | `BULLMQ_COMMENTARY_CONCURRENCY` |
+| `krikbuzz-commentary` | Gemini AI / fallback commentary | `commentary__<matchId>__<seq>__<type>` | `2` attempts (all types), exp `1000ms` (stale `>12s` uses instant template fallback) | `2` (max `8`) | `BULLMQ_COMMENTARY_CONCURRENCY` |
 | `krikbuzz-audio` | ElevenLabs HD MP3 synthesis | `audio__<commentaryId>` | `2`, exp `800ms` | `2` (max `6`) | `BULLMQ_AUDIO_CONCURRENCY` |
 | `krikbuzz-match-summary` | Post-match wrap-up script + recap audio | `wrapup__<matchId>` | `3`, exp `1500ms` (delayed `1500ms`) | `1` (max `4`) | `BULLMQ_SUMMARY_CONCURRENCY` |
 

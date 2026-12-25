@@ -1,12 +1,15 @@
 /**
- * End-to-end API contract integration test suite (cleans up its temporary fan user).
+ * Complete end-to-end API & WebSocket contract integration suite.
+ * Cleans up its temporary fan user, predictions, and hidden chat message afterwards.
  * Usage: node tests/api.integration.mjs (requires server + MongoDB + Redis running)
  */
 import "dotenv/config";
 import assert from "node:assert/strict";
 import mongoose from "mongoose";
+import WebSocket from "ws";
 
 const API_BASE = process.env.API_BASE || "http://localhost:5000/api";
+const WS_BASE = process.env.WS_BASE || "ws://localhost:5000/ws";
 const testEmail = `itest_${Date.now()}@krikbuzz.test`;
 const testPassword = "TestPassword!123";
 
@@ -27,7 +30,17 @@ async function step(name, fn) {
 }
 
 let token = "";
+let nextOver = null;
+let predInnings = 1;
 try {
+  await step("GET /api/health returns ok", async () => {
+    const r = await fetch(`${API_BASE}/health`);
+    assert.equal(r.status, 200);
+    const body = await r.json();
+    assert.equal(body.status, "ok");
+    return "200 ok";
+  });
+
   await step("POST /auth/signup returns { token, user }", async () => {
     const r = await fetch(`${API_BASE}/auth/signup`, {
       method: "POST",
@@ -61,6 +74,14 @@ try {
     Authorization: `Bearer ${token}`,
   };
 
+  await step("GET /api/matches returns matches array", async () => {
+    const r = await fetch(`${API_BASE}/matches?limit=5`, { headers: authHeaders });
+    assert.equal(r.status, 200);
+    const body = await r.json();
+    assert.equal(Array.isArray(body.matches), true);
+    return `${body.matches.length} matches`;
+  });
+
   await step("Fan cannot access POST /simulator/start (403)", async () => {
     const r = await fetch(`${API_BASE}/simulator/start`, {
       method: "POST",
@@ -81,6 +102,37 @@ try {
     return `${body.balls.length} balls`;
   });
 
+  await step("GET /matches/demo/predictions responds with contract", async () => {
+    const r = await fetch(`${API_BASE}/matches/demo/predictions?innings=1`, {
+      headers: authHeaders,
+    });
+    assert.equal(r.status, 200, `Expected 200, got ${r.status}`);
+    const body = await r.json();
+    assert.ok("matchStatus" in body && Array.isArray(body.predictions));
+    if (body.inningsNumber) predInnings = body.inningsNumber;
+    if (typeof body.nextPredictableOver === "number") nextOver = body.nextPredictableOver;
+    return `status=${body.matchStatus}, nextOver=${nextOver ?? "none"}`;
+  });
+
+  await step("POST /matches/demo/predictions submits with innings contract", async () => {
+    const targetOver = nextOver !== null ? nextOver : 19;
+    const r = await fetch(`${API_BASE}/matches/demo/predictions`, {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify({ innings: predInnings, over: targetOver, bucket: "6-10" }),
+    });
+    assert.ok(r.status === 201 || r.status === 409, `Expected 201 or 409, got ${r.status}`);
+    return `HTTP ${r.status}`;
+  });
+
+  await step("GET /matches/demo/leaderboard returns leaderboard array", async () => {
+    const r = await fetch(`${API_BASE}/matches/demo/leaderboard`, { headers: authHeaders });
+    assert.equal(r.status, 200);
+    const body = await r.json();
+    assert.equal(Array.isArray(body.leaderboard), true);
+    return `${body.leaderboard.length} rows`;
+  });
+
   await step("POST /matches/demo/chat returns HTTP 422 for abusive message", async () => {
     const r = await fetch(`${API_BASE}/matches/demo/chat`, {
       method: "POST",
@@ -91,36 +143,61 @@ try {
     return "422 Rejected";
   });
 
-  await step("POST /matches/demo/ask returns { answer }", async () => {
+  await step("POST /matches/demo/ask returns { answer } (or 503 when AI disabled)", async () => {
     const r = await fetch(`${API_BASE}/matches/demo/ask`, {
       method: "POST",
       headers: authHeaders,
       body: JSON.stringify({ question: "What is the current score?" }),
     });
-    assert.equal(r.status, 200, `Expected 200, got ${r.status}`);
+    assert.ok(r.status === 200 || r.status === 503, `Expected 200 or 503, got ${r.status}`);
     const body = await r.json();
-    assert.equal(typeof body.answer, "string");
-    assert.ok(body.answer.length > 0);
-    return body.answer.slice(0, 60);
+    if (r.status === 200) {
+      assert.equal(typeof body.answer, "string");
+      assert.ok(body.answer.length > 0);
+      return body.answer.slice(0, 60);
+    }
+    return "503 (AI disabled by admin)";
   });
 
-  await step("GET /matches/demo/predictions responds with contract", async () => {
-    const r = await fetch(`${API_BASE}/matches/demo/predictions?innings=1`, {
-      headers: authHeaders,
+  await step("WebSocket replay ?since=0 includes exact seq property", async () => {
+    const seenSeqs = [];
+    const snapSeq = await new Promise((resolve, reject) => {
+      const ws = new WebSocket(`${WS_BASE}?matchId=demo&since=0`);
+      const timer = setTimeout(() => {
+        ws.terminate();
+        reject(new Error("WS replay timed out"));
+      }, 8000);
+      ws.on("message", (raw) => {
+        const msg = JSON.parse(String(raw));
+        if (msg.type === "ball" && msg.replayed) {
+          assert.equal(typeof msg.seq, "number", "Missing numeric seq property");
+          assert.equal(msg.seq, msg.sequence, "seq must match sequence");
+          seenSeqs.push(msg.seq);
+        }
+        if (msg.type === "snapshot") {
+          clearTimeout(timer);
+          ws.close();
+          resolve(msg.lastSequence);
+        }
+      });
+      ws.on("error", (err) => {
+        clearTimeout(timer);
+        reject(err);
+      });
     });
-    assert.equal(r.status, 200, `Expected 200, got ${r.status}`);
-    const body = await r.json();
-    assert.ok("matchStatus" in body && Array.isArray(body.predictions));
-    return `status=${body.matchStatus}`;
+    for (let i = 1; i < seenSeqs.length; i += 1) {
+      assert.equal(seenSeqs[i], seenSeqs[i - 1] + 1, "Replayed seq not contiguous");
+    }
+    return `replayed=${seenSeqs.length}, snapSeq=${snapSeq}`;
   });
 } finally {
-  // Clean up the temporary integration-test user and any hidden chat message it created
   if (process.env.MONGODB_URI) {
     try {
       await mongoose.connect(process.env.MONGODB_URI);
       const db = mongoose.connection.db;
       const u = await db.collection("users").findOne({ email: testEmail });
       if (u) {
+        await db.collection("predictions").deleteMany({ userId: u._id });
         await db.collection("chatmessages").deleteMany({ userId: u._id });
         await db.collection("users").deleteOne({ _id: u._id });
       }

@@ -129,7 +129,7 @@ export async function enqueueBullMQCommentary(data: CommentaryJobData): Promise<
   await commentaryQueue.add(data.type, data, {
     jobId,
     priority,
-    attempts: data.type === "BALL_COMMENTARY" ? 1 : 2,
+    attempts: 2,
     backoff: { type: "exponential", delay: 1000 },
   });
   return true;

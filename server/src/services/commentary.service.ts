@@ -301,7 +301,10 @@ function resolveName(value: unknown, fallback: string): string {
   return fallback;
 }
 
-async function processCommentaryJob(ctx: CommentaryEventContext): Promise<void> {
+async function processCommentaryJob(
+  ctx: CommentaryEventContext,
+  forceFallback = false,
+): Promise<void> {
   const matchObjectId = new mongoose.Types.ObjectId(ctx.matchId);
 
   // Guard against stale demo simulator cycles
@@ -322,7 +325,7 @@ async function processCommentaryJob(ctx: CommentaryEventContext): Promise<void> 
   let model: string | null = null;
   let lastError: string | null = null;
 
-  if (isGeminiConfigured()) {
+  if (!forceFallback && isGeminiConfigured()) {
     try {
       const result = await generateCommentaryWithGemini(ctx);
       text = result.commentary;
@@ -462,7 +465,9 @@ export async function runBallCommentaryJob(data: CommentaryJobData): Promise<voi
     })),
   };
 
-  await processCommentaryJob(ctx);
+  const forceFallback =
+    data.type === "BALL_COMMENTARY" && Date.now() - data.enqueuedAt > 12_000;
+  await processCommentaryJob(ctx, forceFallback);
 }
 
 export function scheduleBallCommentary(

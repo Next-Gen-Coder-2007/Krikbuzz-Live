@@ -80,13 +80,8 @@ export function startBullMQWorkers(): boolean {
   commentaryWorker = new Worker<CommentaryJobData>(
     BULLMQ_QUEUE_NAMES.commentary,
     async (job) => {
-      // Skip stale routine ball commentary older than 12s so Gemini stays near real-time
-      if (
-        job.data.type === "BALL_COMMENTARY" &&
-        Date.now() - job.data.enqueuedAt > 12_000
-      ) {
-        return;
-      }
+      // Never silently lose commentary for a committed ball: stale routine jobs skip Gemini
+      // inside runBallCommentaryJob and persist deterministic template commentary immediately.
       await runBallCommentaryJob(job.data);
     },
     { connection: commConn, concurrency: commentaryConcurrency },

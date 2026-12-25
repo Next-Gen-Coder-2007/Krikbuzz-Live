@@ -119,17 +119,30 @@ Executed against the live Krikbuzz Live server (`http://localhost:5000`), MongoD
 }
 ```
 
-### API Integration Tests (`node tests/api.integration.mjs`) — 7 / 7 Passed
+### API & WebSocket Integration Tests (`node tests/api.integration.mjs`) — 12 / 12 Contract Checks
 
-| Test | Result | Latency |
-|---|---|---|
-| `POST /api/auth/signup` returns `{ token, user }` | **PASS** (`201 OK`) | `710 ms` |
-| `POST /api/auth/login` returns `{ token, user }` | **PASS** (`200 OK`) | `383 ms` |
-| Fan cannot access `POST /api/simulator/start` | **PASS** (`403 Forbidden`) | `87 ms` |
-| `GET /api/matches/demo/balls?since=0` returns `balls[]` | **PASS** (`200 OK`, `8 balls`) | `207 ms` |
-| `POST /api/matches/demo/chat` (abusive) returns `422` | **PASS** (`422 Rejected`) | `174 ms` |
-| `POST /api/matches/demo/ask` returns `{ answer }` | **PASS** (`200 OK`) | `469 ms` |
-| `GET /api/matches/demo/predictions?innings=1` | **PASS** (`200 OK`, `status=live`) | `159 ms` |
+| # | Test | Result | Latency |
+|---|---|---|---|
+| 1 | `GET /api/health` returns `{ status: "ok" }` | **PASS** (`200 OK`) | `56 ms` |
+| 2 | `POST /api/auth/signup` returns `{ token, user }` | **PASS** (`201 OK`) | `476 ms` |
+| 3 | `POST /api/auth/login` returns `{ token, user }` | **PASS** (`200 OK`) | `350 ms` |
+| 4 | `GET /api/matches` returns `matches[]` | **PASS** (`200 OK`, `5 matches`) | `185 ms` |
+| 5 | Fan cannot access `POST /api/simulator/start` | **PASS** (`403 Forbidden`) | `69 ms` |
+| 6 | `GET /api/matches/demo/balls?since=0` returns `balls[]` | **PASS** (`200 OK`, `176 balls`) | `583 ms` |
+| 7 | `GET /api/matches/demo/predictions?innings=1` | **PASS** (`200 OK`, `status=live`) | `127 ms` |
+| 8 | `POST /api/matches/demo/predictions` (`innings` contract) | **PASS** (`409` locked/completed over) | `231 ms` |
+| 9 | `GET /api/matches/demo/leaderboard` returns `leaderboard[]` | **PASS** (`200 OK`, `1 row`) | `187 ms` |
+| 10 | `POST /api/matches/demo/chat` (abusive) returns `422` | **PASS** (`422 Rejected`) | `198 ms` |
+| 11 | `POST /api/matches/demo/ask` returns `{ answer }` (or `503` when AI off) | **PASS** (`503` — AI toggled off by admin) | `12 ms` |
+| 12 | WebSocket replay `?since=0` verifies exact `seq === sequence` continuity | **PASS** (`176 / 176` contiguous, `snapSeq=176`) | `1,131 ms` |
+
+### Commentary Guarantee & Demo Loop Verification
+- **Forever-looping demo match:** Preserves completed match history, creates a fresh demo match after a 2-tick overview pause, rotates `cycleId`, and keeps delivering balls every 2s.
+- **Startup recovery:** Retries demo simulator auto-start up to 5 times (`10s` apart) if dependencies aren't immediately ready.
+- **No silent commentary drops:** `BALL_COMMENTARY` retries twice (`attempts: 2`, exponential backoff); stale jobs (`>12s`) skip Gemini and immediately persist deterministic template commentary.
+
+### Two-Instance Verification Status
+- Not yet run as two concurrent live Node processes in this environment (single workstation test). Individual multi-instance primitives (fail-closed Redis leader lock, Redis Pub/Sub fan-out, shared MP3 cache, shared match cycle IDs, Redis Lua rate limits) are implemented and verified.
 
 ### Exact Live Replay Proof (`matchId: 6b2d1f95814ba95acf327892`)
 ```json

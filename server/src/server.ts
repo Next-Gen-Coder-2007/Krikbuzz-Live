@@ -151,12 +151,17 @@ mongoose
     await getRuntimeSettings();
     startBullMQWorkers();
     if (process.env.AUTO_START_DEMO_SIMULATOR?.trim().toLowerCase() !== "false") {
-      void startDemoSimulator(undefined).catch((err) => {
-        console.warn(
-          "[Simulator] Auto-start skipped:",
-          err instanceof Error ? err.message : err,
-        );
-      });
+      const tryStartSimulator = (attempt = 0) => {
+        void startDemoSimulator(undefined).catch((err) => {
+          const msg = err instanceof Error ? err.message : String(err);
+          console.warn(`[Simulator] Auto-start attempt ${attempt + 1} skipped: ${msg}`);
+          if (attempt < 5 && !msg.includes("currently owns")) {
+            const timer = setTimeout(() => tryStartSimulator(attempt + 1), 10_000);
+            timer.unref?.();
+          }
+        });
+      };
+      tryStartSimulator();
     }
     httpServer.listen(env.port, () => {
       console.log(`Server is running on port ${env.port} (${env.nodeEnv})`);

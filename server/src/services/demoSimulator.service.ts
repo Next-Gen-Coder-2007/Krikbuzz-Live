@@ -493,11 +493,34 @@ async function runTick(adminUserId: string): Promise<void> {
         return;
       }
 
-      // Match finished: stop the simulator cleanly and preserve the completed match overview
-      // (never auto-create another demo match).
-      stopDemoSimulator();
+      // Match finished: preserve the completed match & summary permanently.
+      // For custom admin matches, stop cleanly. For the always-live demo match,
+      // wait briefly then spin up a brand-new demo match and continue forever.
+      if (state.isCustomMatch) {
+        stopDemoSimulator();
+        state.pendingResetTicks = 0;
+        state.lastError = null;
+        return;
+      }
+
+      if (state.pendingResetTicks < 2) {
+        state.pendingResetTicks += 1;
+        return;
+      }
+
       state.pendingResetTicks = 0;
+      const previousMatchId = state.matchId;
+      state.matchId = null;
+      const nextCycleId = randomUUID();
+      state.cycleId = nextCycleId;
+      const nextMatchId = await ensureDemoMatch();
+      state.matchId = nextMatchId;
+      state.lastResetAt = new Date().toISOString();
       state.lastError = null;
+      setMatchCycleId(nextMatchId, nextCycleId);
+      if (previousMatchId && previousMatchId !== nextMatchId) {
+        broadcastMatchReset(nextMatchId, nextCycleId);
+      }
       return;
     }
 
