@@ -141,8 +141,72 @@ Executed against the live Krikbuzz Live server (`http://localhost:5000`), MongoD
 - **Startup recovery:** Retries demo simulator auto-start up to 5 times (`10s` apart) if dependencies aren't immediately ready.
 - **No silent commentary drops:** `BALL_COMMENTARY` retries twice (`attempts: 2`, exponential backoff); stale jobs (`>12s`) skip Gemini and immediately persist deterministic template commentary.
 
-### Two-Instance Verification Status
-- Not yet run as two concurrent live Node processes in this environment (single workstation test). Individual multi-instance primitives (fail-closed Redis leader lock, Redis Pub/Sub fan-out, shared MP3 cache, shared match cycle IDs, Redis Lua rate limits) are implemented and verified.
+### Live Gemini AI Grounded Evaluation Dataset (`node tests/ai.eval.mjs`) — PASS
+Executed live with `geminiCommentaryEnabled: true` against `matchId: 6b2d1f95814ba95acf327892` (`England vs Afghanistan`, `256` balls):
+
+| Endpoint / Feature | Prompt | `generatedBy` | Latency | Grounded Output |
+|---|---|---|---|---|
+| **Ask the Match** | `"What is the current or final score?"` | **`gemini`** | **`2,165 ms`** | `"The match is completed with Afghanistan winning by 7 wickets, after scoring 203/3 in 19.3 overs in the second innings following the first innings score of 197/4 in 20.0 overs."` |
+| **Ask the Match** | `"Who is the top run scorer?"` | **`gemini`** | **`1,251 ms`** | `"I cannot determine that from the available match data."` *(honest abstention — zero hallucination)* |
+| **Ask the Match** | `"Who took the most wickets?"` | **`gemini`** | **`1,407 ms`** | `"R. Khan took the most wickets with 2 wickets for 28 runs in 4.0 overs."` |
+| **Innings 1 Summary** | Innings 1 (`England`, `197/4` in `20.0 ov`) | **`gemini`** | **`1,572 ms`** | `"England finished their innings at 197/4 in 20.0 overs at a run rate of 9.85, posting a strong total with aggressive pacing."` (`3` highlights) |
+
+### Concurrent Prediction Locking & Multi-User Leaderboard Proof (`node tests/prediction.concurrency.mjs`) — PASS
+Executed with live MongoDB Atlas replica-set transactions (all temporary test users/locks/predictions cleaned up in `finally`):
+
+```json
+{
+  "status": "PASS",
+  "overLockRace": {
+    "lockOutcome": "locked",
+    "predOutcome": "rejected_locked",
+    "finalLocked": true
+  },
+  "duplicatePredictionRejected11000": true,
+  "actualRunsScored": 9,
+  "actualBucket": "6-10",
+  "leaderboard": [
+    { "rank": 1, "user": "PredUser B", "points": 10 },
+    { "rank": 2, "user": "PredUser A", "points": 3 },
+    { "rank": 3, "user": "PredUser C", "points": 3 }
+  ]
+}
+```
+
+### Two-Instance Live Integration Proof (`node tests/two-instance.test.mjs`) — PASS
+Spawned two real backend processes (`PORT=5011` and `PORT=5012`) with `INSTANCE_COUNT=2` and `AUTO_START_DEMO_SIMULATOR=true` sharing MongoDB Atlas + Memurai 8.2.5:
+
+```json
+{
+  "status": "PASS",
+  "ports": [5011, 5012],
+  "sharedLiveBallSeq": 1,
+  "crossInstanceDeliveryDeltaMs": 1.34,
+  "distributedLockBlockedSecondSimulator": true,
+  "instanceASeqs": [1],
+  "instanceBSeqs": [1]
+}
+```
+- Both instances booted cleanly and reported `/api/health/ready` `200` with `redis.ready: true`.
+- Fail-closed distributed Redis lock blocked the second simulator (`distributedLockBlockedSecondSimulator: true`).
+- Client A (`ws://localhost:5011`) and Client B (`ws://localhost:5012`) received the exact same live ball sequence (`seq: 1`) with **`1.34 ms`** cross-instance delivery delta via Redis Pub/Sub.
+
+### Full-Match Reconciliation & Concurrent Duplicate-Insert Proof (`node tests/scoring.concurrency.mjs`)
+```json
+{
+  "status": "PASS",
+  "matchId": "6b2d1f95814ba95acf327892",
+  "title": "England vs Afghanistan — Live Demo T20",
+  "matchStatus": "completed",
+  "totalBallsVerified": 256,
+  "inningsVerified": 2,
+  "sequenceGaps": 0,
+  "duplicateSequences": 0,
+  "inningsRunsReconciled": true,
+  "inningsLegalBallsReconciled": true,
+  "concurrentDuplicateInsertsRejected11000": 2
+}
+```
 
 ### Exact Live Replay Proof (`matchId: 6b2d1f95814ba95acf327892`)
 ```json

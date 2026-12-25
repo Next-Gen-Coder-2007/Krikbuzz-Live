@@ -2,13 +2,22 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { moderateChatMessageWithGemini } from "../dist/services/gemini.service.js";
 
-test("moderation fallback allows normal cricket banter when Gemini is disabled", async () => {
+test("moderation fallback allows normal cricket banter and avoids false positives", async () => {
   const prevKey = process.env.GEMINI_API_KEY;
   delete process.env.GEMINI_API_KEY;
   try {
-    const res = await moderateChatMessageWithGemini("What a massive six by Kohli! India winning this!");
-    assert.equal(res.allowed, true);
-    assert.equal(res.moderatedBy, "fallback");
+    const safeSamples = [
+      "What a massive six by Kohli! India winning this!",
+      "What a killer yorker by Bumrah!",
+      "Classic cover drive, pure class from Gill",
+      "Pass the strike to the finisher, Assam crowd loving it",
+      "Bahut badhiya bowling! Shandar wicket!",
+    ];
+    for (const msg of safeSamples) {
+      const res = await moderateChatMessageWithGemini(msg);
+      assert.equal(res.allowed, true, `Expected safe message to be allowed: ${msg}`);
+      assert.equal(res.moderatedBy, "fallback");
+    }
   } finally {
     if (prevKey !== undefined) process.env.GEMINI_API_KEY = prevKey;
   }

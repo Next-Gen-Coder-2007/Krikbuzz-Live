@@ -1,6 +1,34 @@
+import { createHash } from "node:crypto";
 import type { CookieOptions, RequestHandler, Response } from "express";
 import jwt, { type JwtPayload } from "jsonwebtoken";
+import { isRedisTokenRevoked, revokeRedisToken } from "../config/redis.js";
 import { User } from "../models/user.model.js";
+
+const STATE_CHANGING_METHODS = new Set(["POST", "PUT", "PATCH", "DELETE"]);
+
+function hashToken(token: string): string {
+  return createHash("sha256").update(token).digest("hex");
+}
+
+function getAllowedOrigins(): string[] {
+  return process.env.CORS_ORIGIN
+    ? process.env.CORS_ORIGIN.split(",").map((o) => o.trim()).filter(Boolean)
+    : ["http://localhost:5173"];
+}
+
+export async function revokeAuthToken(token: string): Promise<void> {
+  try {
+    const decoded = jwt.decode(token) as JwtPayload | null;
+    const nowSec = Math.floor(Date.now() / 1000);
+    const expSec = typeof decoded?.exp === "number" ? decoded.exp : nowSec + 3600;
+    const ttlSec = Math.max(0, expSec - nowSec);
+    if (ttlSec > 0) {
+      await revokeRedisToken(hashToken(token), ttlSec);
+    }
+  } catch {
+    // Best-effort revocation; cookie is still cleared on client
+  }
+}
 
 export const AUTH_COOKIE_NAME = "token";
 const COOKIE_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
@@ -45,22 +73,54 @@ export function signAccessToken(userId: string, role: "fan" | "admin"): string {
   return jwt.sign({ sub: userId, role }, getJwtSecret(), { expiresIn });
 }
 
-export const requireAuth: RequestHandler = (req, res, next) => {
+export const requireAuth: RequestHandler = async (req, res, next) => {
   const cookieToken = req.cookies?.[AUTH_COOKIE_NAME] as string | undefined;
   const authHeader = req.headers.authorization;
   const bearerToken =
     authHeader && authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : undefined;
 
-  const token = cookieToken || bearerToken;
+  const usedCookie = Boolean(cookieToken && !bearerToken);
+  const token = bearerToken || cookieToken;
   if (!token) {
     res.status(401).json({ error: "Authentication required." });
     return;
+  }
+
+  // CSRF defense: in production, verify Origin/Referer for cookie-authenticated mutations
+  if (
+    usedCookie &&
+    process.env.NODE_ENV === "production" &&
+    STATE_CHANGING_METHODS.has(req.method.toUpperCase())
+  ) {
+    const originHeader = req.headers.origin;
+    const refererHeader = req.headers.referer;
+    const allowed = getAllowedOrigins();
+    const requestOrigin =
+      typeof originHeader === "string"
+        ? originHeader
+        : typeof refererHeader === "string"
+          ? (() => {
+              try {
+                return new URL(refererHeader).origin;
+              } catch {
+                return "";
+              }
+            })()
+          : "";
+    if (!requestOrigin || !allowed.includes(requestOrigin)) {
+      res.status(403).json({ error: "CSRF protection: invalid request origin." });
+      return;
+    }
   }
 
   try {
     const decoded = jwt.verify(token, getJwtSecret()) as AuthPayload;
     if (!decoded.sub || (decoded.role !== "fan" && decoded.role !== "admin")) {
       res.status(401).json({ error: "Invalid token payload." });
+      return;
+    }
+    if (await isRedisTokenRevoked(hashToken(token))) {
+      res.status(401).json({ error: "Session has been revoked. Please login again." });
       return;
     }
     res.locals.user = {

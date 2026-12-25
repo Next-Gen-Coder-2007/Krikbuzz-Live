@@ -34,6 +34,20 @@ export function loadEnv(): AppEnv {
     throw new Error("JWT_SECRET must be set and at least 16 characters long.");
   }
 
+  const redisUrl = process.env.REDIS_URL?.trim();
+  const instanceCount = parsePositiveInt(process.env.INSTANCE_COUNT, 1, 1, 1000);
+  const requireRedisFlag = process.env.REQUIRE_REDIS?.trim().toLowerCase();
+  const requireRedis =
+    requireRedisFlag === "true" ||
+    requireRedisFlag === "1" ||
+    (isProduction && requireRedisFlag !== "false") ||
+    instanceCount > 1;
+  if (requireRedis && !redisUrl) {
+    throw new Error(
+      "REDIS_URL is required in production and multi-instance deployments (set REQUIRE_REDIS=false only for single-instance testing).",
+    );
+  }
+
   const corsOrigins = process.env.CORS_ORIGIN
     ? process.env.CORS_ORIGIN.split(",")
         .map((origin) => origin.trim())

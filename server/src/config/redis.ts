@@ -553,6 +553,34 @@ export async function getRedisServerInfo(): Promise<RedisServerInfo> {
   }
 }
 
+/**
+ * Revokes a JWT hash in Redis until its natural expiration (logout / session invalidation).
+ */
+export async function revokeRedisToken(tokenHash: string, ttlSeconds: number): Promise<void> {
+  if (!cmdClient || cmdClient.status !== "ready" || ttlSeconds <= 0) return;
+  try {
+    await cmdClient.set(`krikbuzz:auth:revoked:${tokenHash}`, "1", "EX", Math.ceil(ttlSeconds));
+  } catch (err) {
+    console.warn(
+      "[Redis:auth] Failed to store revoked token:",
+      err instanceof Error ? err.message : err,
+    );
+  }
+}
+
+/**
+ * Checks whether a JWT hash has been explicitly revoked in Redis.
+ */
+export async function isRedisTokenRevoked(tokenHash: string): Promise<boolean> {
+  if (!cmdClient || cmdClient.status !== "ready") return false;
+  try {
+    const val = await cmdClient.exists(`krikbuzz:auth:revoked:${tokenHash}`);
+    return val === 1;
+  } catch {
+    return false;
+  }
+}
+
 export async function closeRedisConnections(): Promise<void> {
   const clients = [cmdClient, pubClient, subClient].filter(Boolean) as Redis[];
   cmdClient = null;

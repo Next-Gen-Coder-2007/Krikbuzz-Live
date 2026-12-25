@@ -206,11 +206,17 @@ export interface BullMQJobPreview {
 }
 
 async function inspectQueueDetails(queue: Queue) {
-  const [counts, failedJobs, completedJobs] = await Promise.all([
+  const [counts, failedJobs, completedJobs, waitingJobs] = await Promise.all([
     queue.getJobCounts("waiting", "active", "completed", "failed", "delayed"),
     queue.getJobs(["failed"], 0, 4, false),
     queue.getJobs(["completed"], 0, 4, false),
+    queue.getJobs(["waiting"], 0, 0, true),
   ]);
+  const oldestWaiting = waitingJobs[0];
+  const oldestWaitingAgeMs =
+    oldestWaiting && typeof oldestWaiting.timestamp === "number"
+      ? Math.max(0, Date.now() - oldestWaiting.timestamp)
+      : 0;
 
   const toPreview = (job: {
     id?: string;
@@ -235,6 +241,7 @@ async function inspectQueueDetails(queue: Queue) {
 
   return {
     counts,
+    oldestWaitingAgeMs,
     recentFailed: failedJobs.map(toPreview),
     recentCompleted: completedJobs.map(toPreview),
   };

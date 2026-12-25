@@ -3,7 +3,9 @@ import bcrypt from "bcryptjs";
 import { z } from "zod";
 import { User, type IUser } from "../models/user.model.js";
 import {
+  AUTH_COOKIE_NAME,
   clearAuthCookie,
+  revokeAuthToken,
   setAuthCookie,
   signAccessToken,
 } from "../middleware/auth.middleware.js";
@@ -12,7 +14,12 @@ import { getRuntimeSettings } from "../services/settings.service.js";
 const signupSchema = z.object({
   name: z.string().trim().min(2, "Name must be at least 2 characters.").max(80),
   email: z.string().trim().toLowerCase().email("Invalid email address."),
-  password: z.string().min(6, "Password must be at least 6 characters.").max(128),
+  password: z
+    .string()
+    .min(8, "Password must be at least 8 characters.")
+    .max(128)
+    .regex(/[A-Za-z]/, "Password must include at least one letter.")
+    .regex(/\d/, "Password must include at least one number."),
 });
 
 const loginSchema = z.object({
@@ -138,7 +145,15 @@ export const getMe: RequestHandler = async (_req, res) => {
   }
 };
 
-export const logout: RequestHandler = (_req, res) => {
+export const logout: RequestHandler = async (req, res) => {
+  const cookieToken = req.cookies?.[AUTH_COOKIE_NAME] as string | undefined;
+  const authHeader = req.headers.authorization;
+  const bearerToken =
+    authHeader && authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : undefined;
+  const token = bearerToken || cookieToken;
+  if (token) {
+    await revokeAuthToken(token);
+  }
   clearAuthCookie(res);
   res.status(200).json({ message: "Logged out successfully." });
 };

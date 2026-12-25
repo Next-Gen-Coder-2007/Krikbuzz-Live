@@ -594,8 +594,12 @@ async function runTick(adminUserId: string): Promise<void> {
         broadcastMatchCompleted(matchId, result.matchResult);
         // Generate Match Overview + Winner + Prediction Leaderboard recap & ElevenLabs audio
         scheduleMatchResultWrapUp(matchId, result.matchResult);
-        // Stop simulator cleanly when match completes (never auto-start another demo match)
-        stopDemoSimulator();
+        if (state.isCustomMatch) {
+          // Stop simulator cleanly when a custom admin-selected match completes
+          stopDemoSimulator();
+        }
+        // For the always-live demo match, keep interval + Redis lease alive so the
+        // next ticks pause briefly for the summary, then transition to a fresh demo match.
         state.pendingResetTicks = 0;
       }
       scheduleBallCommentary(matchId, result.ball, result.innings);

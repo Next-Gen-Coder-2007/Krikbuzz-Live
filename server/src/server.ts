@@ -124,21 +124,52 @@ app.use("/api/simulator", simulatorRoutes);
 app.use(errorHandler);
 
 const httpServer = createServer(app);
-attachMatchWebSocket(httpServer, env.corsOrigins);
+const wss = attachMatchWebSocket(httpServer, env.corsOrigins);
 
-const shutdown = () => {
+let shuttingDown = false;
+
+export function isServerDraining(): boolean {
+  return shuttingDown;
+}
+
+const shutdown = (signal: string) => {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  console.log(`[Shutdown] Received ${signal}. Marking instance draining...`);
+
+  // Hard safety timeout so a hung socket/driver never blocks container replacement forever
+  const forceTimer = setTimeout(() => {
+    console.warn("[Shutdown] Timeout reached (10s); forcing exit.");
+    process.exit(1);
+  }, 10_000);
+  forceTimer.unref?.();
+
+  // Step 1: Stop simulator & release Redis leader lease safely
   stopDemoSimulator();
+
+  // Step 2: Stop accepting new HTTP connections & wait for in-flight requests
   httpServer.close(() => {
+    // Step 3: Drain BullMQ workers safely, close queues, WebSockets, MongoDB, and Redis
     void Promise.allSettled([
       closeBullMQWorkers(),
       closeBullMQQueues(),
-      mongoose.disconnect(),
-      closeRedisConnections(),
-    ]).finally(() => process.exit(0));
+    ])
+      .then(() => {
+        wss.close();
+        return Promise.allSettled([
+          mongoose.disconnect(),
+          closeRedisConnections(),
+        ]);
+      })
+      .finally(() => {
+        clearTimeout(forceTimer);
+        console.log("[Shutdown] Clean shutdown complete.");
+        process.exit(0);
+      });
   });
 };
-process.on("SIGINT", shutdown);
-process.on("SIGTERM", shutdown);
+process.on("SIGINT", () => shutdown("SIGINT"));
+process.on("SIGTERM", () => shutdown("SIGTERM"));
 
 mongoose
   .connect(env.mongodbUri, {

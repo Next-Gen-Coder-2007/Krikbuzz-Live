@@ -494,12 +494,16 @@ export function attachMatchWebSocket(
   });
 
   wss.on("connection", async (ws, req) => {
-    const clientIp =
-      (typeof req.headers["x-forwarded-for"] === "string"
+    // Only trust X-Forwarded-For when running behind a configured trusted reverse proxy
+    const trustProxy =
+      process.env.TRUST_PROXY?.trim().toLowerCase() === "true" ||
+      (process.env.NODE_ENV === "production" &&
+        process.env.TRUST_PROXY?.trim().toLowerCase() !== "false");
+    const forwardedIp =
+      trustProxy && typeof req.headers["x-forwarded-for"] === "string"
         ? req.headers["x-forwarded-for"].split(",")[0]?.trim()
-        : undefined) ||
-      req.socket.remoteAddress ||
-      "unknown";
+        : undefined;
+    const clientIp = forwardedIp || req.socket.remoteAddress || "unknown";
 
     if (
       process.env.NODE_ENV === "production" &&
