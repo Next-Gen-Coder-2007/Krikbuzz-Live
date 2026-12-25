@@ -99,6 +99,25 @@ export async function getSharedMatchCycleId(matchId: string): Promise<string | n
   return matchCycles.get(matchId) ?? null;
 }
 
+function reserveConnectionSlot(ip: string): boolean {
+  if (totalConnections >= MAX_TOTAL_CONNECTIONS) return false;
+  const currentIp = ipConnections.get(ip) ?? 0;
+  if (currentIp >= MAX_CONNECTIONS_PER_IP) return false;
+  totalConnections += 1;
+  ipConnections.set(ip, currentIp + 1);
+  return true;
+}
+
+function releaseConnectionSlot(ip: string): void {
+  totalConnections = Math.max(0, totalConnections - 1);
+  const ipCount = (ipConnections.get(ip) ?? 1) - 1;
+  if (ipCount <= 0) {
+    ipConnections.delete(ip);
+  } else {
+    ipConnections.set(ip, ipCount);
+  }
+}
+
 function addClientToRoom(client: MatchClient): Promise<RedisSubscribeStatus> {
   let room = rooms.get(client.matchId);
   if (!room) {
@@ -106,8 +125,6 @@ function addClientToRoom(client: MatchClient): Promise<RedisSubscribeStatus> {
     rooms.set(client.matchId, room);
   }
   room.add(client);
-  totalConnections += 1;
-  ipConnections.set(client.ip, (ipConnections.get(client.ip) ?? 0) + 1);
   // Always await (deduplicated in-flight inside redis.ts) and return explicit subscribe status
   return subscribeMatchChannel(client.matchId);
 }
@@ -116,13 +133,7 @@ function removeClientFromRoom(client: MatchClient): void {
   const room = rooms.get(client.matchId);
   if (!room || !room.has(client)) return;
   room.delete(client);
-  totalConnections = Math.max(0, totalConnections - 1);
-  const ipCount = (ipConnections.get(client.ip) ?? 1) - 1;
-  if (ipCount <= 0) {
-    ipConnections.delete(client.ip);
-  } else {
-    ipConnections.set(client.ip, ipCount);
-  }
+  releaseConnectionSlot(client.ip);
   if (room.size === 0) {
     rooms.delete(client.matchId);
     lastSeenSeqByMatch.delete(client.matchId);
@@ -501,15 +512,27 @@ export function attachMatchWebSocket(
       return;
     }
 
+    // Reserve connection slot synchronously BEFORE any await (eliminates TOCTOU race under concurrent bursts)
     if (totalConnections >= MAX_TOTAL_CONNECTIONS) {
       ws.close(1013, "Server connection limit reached.");
       return;
     }
 
-    if ((ipConnections.get(clientIp) ?? 0) >= MAX_CONNECTIONS_PER_IP) {
+    if (!reserveConnectionSlot(clientIp)) {
       ws.close(1008, "Too many connections from this IP.");
       return;
     }
+
+    let slotOwnedByRoom = false;
+    let slotReleased = false;
+    const releasePreRoomSlot = () => {
+      if (!slotOwnedByRoom && !slotReleased) {
+        slotReleased = true;
+        releaseConnectionSlot(clientIp);
+      }
+    };
+    ws.once("close", releasePreRoomSlot);
+    ws.once("error", releasePreRoomSlot);
 
     const requestUrl = new URL(req.url ?? "/ws", `http://${req.headers.host ?? "localhost"}`);
     const rawMatchId = requestUrl.searchParams.get("matchId")?.trim() ?? "";
@@ -518,19 +541,27 @@ export function attachMatchWebSocket(
     let matchId = rawMatchId;
     if (rawMatchId === "demo") {
       if (!demoResolver) {
+        releasePreRoomSlot();
         ws.close(1011, "Demo match resolver is not configured.");
         return;
       }
       try {
         matchId = await demoResolver();
       } catch {
+        releasePreRoomSlot();
         ws.close(1011, "Demo match is not ready yet.");
         return;
       }
     }
 
     if (!matchId || !mongoose.Types.ObjectId.isValid(matchId)) {
+      releasePreRoomSlot();
       ws.close(1008, "Valid matchId query parameter is required.");
+      return;
+    }
+
+    if (ws.readyState !== WebSocket.OPEN) {
+      releasePreRoomSlot();
       return;
     }
 
@@ -550,6 +581,7 @@ export function attachMatchWebSocket(
       overflowFromSeq: null,
       overflowToSeq: null,
     };
+    slotOwnedByRoom = true;
     const subscriptionReady = addClientToRoom(client);
 
     // Public read-only live stream: ignore incoming client frames safely

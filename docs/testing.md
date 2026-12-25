@@ -109,10 +109,32 @@ Executed against the live Krikbuzz Live server (`http://localhost:5000`), MongoD
 }
 ```
 
+### Heavy Audit & Security Boundary Results (`server/tests/heavy.audit.mjs`)
+
+| Test | Load / Probe | Result | Status |
+|---|---|---|---|
+| **WS Per-IP Cap Enforcement** | `115` simultaneously held sockets (`MAX_CONNECTIONS_PER_IP = 100`) | **`100` open**, **`15` rejected with `1008`**, `0` other errors | PASS |
+| **HTTP Heavy Burst (`/api/health/ready`)** | `200` concurrent GETs | **`200 / 200 HTTP 200`** in `435 ms` (**`460 req/s`**, `p50 321ms`, `p95 350ms`, `p99 352ms`, `max 353ms`) | PASS |
+| **Redis Pub/Sub Fan-Out Latency** | `100` round-trip messages | **`p50 0.31 ms`**, **`p95 0.54 ms`**, **`max 1.00 ms`** | PASS |
+| **Redis Binary MP3 Cache (`100 KB`)** | `HSET` + `HGETBUFFER` + `TTL` | Byte-for-byte intact, `write 3.82 ms`, `read 0.67 ms`, `TTL 60s` | PASS |
+| **Security Probe: Unauth Admin Stats** | `GET /api/admin/stats` (no JWT) | **`401 Unauthorized`** | PASS |
+| **Security Probe: Unauth Queue Inspector** | `GET /api/admin/queues` (no JWT) | **`401 Unauthorized`** | PASS |
+| **Security Probe: Unauth Chat Post** | `POST /api/matches/demo/chat` (no JWT) | **`401 Unauthorized`** | PASS |
+| **Security Probe: NoSQL Query Injection** | `GET /api/matches?$gt=1` | **`400 Bad Request`** (`sanitizeRequest`) | PASS |
+| **Security Probe: Invalid WS `matchId`** | `ws://localhost:5000/ws?matchId=not-a-valid-id` | Closed with **`1008`** | PASS |
+
+### Real Concurrency Bug Caught & Fixed During Heavy Audit
+- **WebSocket Per-IP Cap TOCTOU Race (`server/src/websocket/matchSocket.ts`):** Under `115` simultaneous `matchId=demo` connections, the server previously checked `ipConnections` *before* `await demoResolver()` and incremented it *after*, allowing all `115` sockets past the `100`-per-IP limit. Fixed by reserving the slot synchronously (`reserveConnectionSlot()`) before any `await` with idempotent cleanup on close/error/early exit. Re-tested: **`100` accepted, `15` rejected with `1008`**.
+
+### Honest Note on 100,000 (1 Lakh) Concurrent Connections
+- Single-machine tests prove correctness and low latency up to the configured per-IP cap (`100` simultaneous sockets), `460 req/s` readiness throughput, and sub-millisecond Redis Pub/Sub latency.
+- **100,000 concurrent sockets** were **not** generated from a single local workstation (due to OS ephemeral port limits ~65k per IP and the per-process `MAX_TOTAL_CONNECTIONS = 10_000` cap). The architecture scales horizontally to 100k via `10–12` stateless Node.js instances behind a load balancer sharing Redis Pub/Sub + BullMQ, which should be validated with a multi-machine distributed load tool (e.g., `k6` or `Artillery`).
+
 ### Re-Run Benchmarks
 ```powershell
 cd "e:\Krikbuzz Live\server"
 node tests/stress.bench.mjs
+node tests/heavy.audit.mjs
 # or 50-client WS-only burst:
 npm.cmd run test:ws-load
 ```
