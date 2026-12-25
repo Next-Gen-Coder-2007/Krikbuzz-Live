@@ -21,8 +21,9 @@ Complete REST & WebSocket contract verified directly against `server/src/routes/
 | `403` | Authenticated non-admin calling an Admin endpoint, or signup disabled |
 | `404` | Resource not found |
 | `409` | Conflict (duplicate unique key, stale `expectedSequence`, or locked over) |
-| `429` | Rate limit exceeded (`authRateLimiter`, `apiRateLimiter`, or chat Lua limiter) |
-| `503` | Maintenance mode enabled (non-admin) or external dependency unavailable |
+| `422` | Content moderation rejected a chat message (stored as `hidden`, never broadcast) |
+| `429` | Rate limit exceeded (`apiRateLimiter`, `authRateLimiter`, or chat Lua limiter) |
+| `503` | Maintenance mode enabled (non-admin), voice disabled by admin, or required dependency (MongoDB / configured Redis) unavailable |
 
 ---
 
@@ -31,7 +32,7 @@ Complete REST & WebSocket contract verified directly against `server/src/routes/
 | Method | Path | Auth | Description |
 |---|---|---|---|
 | `GET` | `/api/health` | Public | Lightweight liveness check (`{ status: "ok" }`). |
-| `GET` | `/api/health/ready` | Public | Deep readiness: MongoDB status, WebSocket stats (`totalConnections`, `activeRooms`, `maxBufferedBytes`, `slowClientDisconnects`), Redis Pub/Sub metrics (`ready`, `publishFailures`, `subscribeFailures`), Gemini/ElevenLabs status, commentary queue stats, and live **BullMQ queue counts** (`waiting`, `active`, `completed`, `failed`, `delayed`). |
+| `GET` | `/api/health/ready` | Public | Deep readiness: MongoDB status, WebSocket stats (`totalConnections`, `activeRooms`, `maxBufferedBytes`, `slowClientDisconnects`), Redis Pub/Sub metrics (`ready`, `publishFailures`, `subscribeFailures`), Gemini/ElevenLabs status, commentary queue stats, and live **BullMQ queue counts** (`waiting`, `active`, `completed`, `failed`, `delayed`). Returns **`503 degraded`** when MongoDB is disconnected **or** when `REDIS_URL` is configured but Redis is unavailable. |
 
 ---
 
@@ -52,6 +53,7 @@ Complete REST & WebSocket contract verified directly against `server/src/routes/
 |---|---|---|---|
 | `GET` | `/api/admin` | Admin | Verifies admin access and returns current admin session payload. |
 | `GET` | `/api/admin/stats` | Admin | Aggregated analytics payload powering **Admin → Analytics**: users, teams, players, matches, balls, commentary, moderation, WebSocket, Gemini, **ElevenLabs TTS metrics**, and live **BullMQ queue counts** (`krikbuzz-commentary`, `krikbuzz-audio`, `krikbuzz-match-summary`). |
+| `GET` | `/api/admin/queues` | Admin | Detailed **Redis & BullMQ Inspector** payload: Redis server `INFO`/`DBSIZE` (`redisVersion`, `usedMemoryHuman`, `connectedClients`, `uptimeSeconds`, `totalKeys`), Redis Pub/Sub metrics, BullMQ worker status & concurrency, per-queue counts + last 5 completed / last 5 failed jobs, ElevenLabs metrics, and WebSocket stats. |
 
 <details>
 <summary>Example <code>system.bullmq</code> & <code>system.elevenlabs</code> fragment in <code>GET /api/admin/stats</code></summary>
@@ -175,8 +177,8 @@ Complete REST & WebSocket contract verified directly against `server/src/routes/
 | Method | Path | Auth | Description |
 |---|---|---|---|
 | `GET` | `/api/matches/:matchId/commentary` | Auth | Paginated chronological commentary (`?inningsNumber=`, `?type=`, `?page=`, `?limit=`). |
-| `GET` | `/api/matches/:matchId/commentary/result-audio` | Auth | Streams ElevenLabs HD `audio/mpeg` for the final Match Wrap-Up (winner, scores, top performers, prediction leaderboard). Generates on-demand if missing/uncached. |
-| `GET` | `/api/matches/:matchId/commentary/:commentaryId/audio` | Auth | Streams a cached ElevenLabs HD `audio/mpeg` clip for a specific commentary item. |
+| `GET` | `/api/matches/:matchId/commentary/result-audio` | Auth | Streams ElevenLabs HD `audio/mpeg` for the final Match Wrap-Up (cached in Redis for **24 hr**). Returns **`503`** when `elevenLabsVoiceEnabled` is disabled by admin. |
+| `GET` | `/api/matches/:matchId/commentary/:commentaryId/audio` | Auth | Streams ElevenLabs HD `audio/mpeg` for a specific commentary item (cached in Redis for **10 min**). Returns **`503`** when `elevenLabsVoiceEnabled` is disabled by admin, or **`404`** if expired/not found. |
 | `GET` | `/api/matches/:matchId/commentary/status` | Admin | Returns live Gemini, ElevenLabs, in-memory queue stats, and **BullMQ queue counts**. |
 
 ---
