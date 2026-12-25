@@ -527,64 +527,69 @@ async function runTick(adminUserId: string): Promise<void> {
     const match = await Match.findById(matchObjectId).lean();
     if (!match) return;
 
-    // Handle required new batter after wicket
-    if (activeInnings.needsNewBatter) {
-      const batTeamId = activeInnings.battingTeam.toString();
+    let currentInnings = activeInnings;
+
+    // Handle required new batter inline (never waste a full 2s tick after a wicket)
+    if (currentInnings.needsNewBatter) {
+      const batTeamId = currentInnings.battingTeam.toString();
       const xi =
         match.playingXI
           .find((e) => e.team.toString() === batTeamId)
           ?.players.map((p) => p.toString()) ?? [];
       const blocked = new Set([
-        ...activeInnings.dismissedPlayers.map((p) => p.toString()),
-        ...(activeInnings.currentStriker ? [activeInnings.currentStriker.toString()] : []),
-        ...(activeInnings.currentNonStriker ? [activeInnings.currentNonStriker.toString()] : []),
+        ...currentInnings.dismissedPlayers.map((p) => p.toString()),
+        ...(currentInnings.currentStriker ? [currentInnings.currentStriker.toString()] : []),
+        ...(currentInnings.currentNonStriker ? [currentInnings.currentNonStriker.toString()] : []),
       ]);
       const nextBatter = xi.find((id) => !blocked.has(id));
       if (!nextBatter) {
-        // Properly complete this innings (all out) so Innings 2 starts cleanly
-        const completed = await completeInnings(matchId, activeInnings.inningsNumber, "all_out");
+        const completed = await completeInnings(matchId, currentInnings.inningsNumber, "all_out");
         broadcastInningsUpdated(matchId, completed);
         return;
       }
-      const updated = await setNextBatter(matchId, activeInnings.inningsNumber, nextBatter);
+      const updated = await setNextBatter(matchId, currentInnings.inningsNumber, nextBatter);
       broadcastInningsUpdated(matchId, updated);
-      return;
+      const refreshed = await Innings.findById(currentInnings._id).lean();
+      if (!refreshed || refreshed.status !== "in_progress") return;
+      currentInnings = refreshed;
     }
 
-    // Handle required new bowler after over completion (respecting 4-over quota + no consecutive overs)
-    if (activeInnings.needsNewBowler) {
-      const bowlTeamId = activeInnings.bowlingTeam.toString();
+    // Handle required new bowler inline (never waste a full 2s tick after an over completes)
+    if (currentInnings.needsNewBowler) {
+      const bowlTeamId = currentInnings.bowlingTeam.toString();
       const xi =
         match.playingXI
           .find((e) => e.team.toString() === bowlTeamId)
           ?.players.map((p) => p.toString()) ?? [];
-      const maxPerBowler = getMaxOversPerBowler(match.format, activeInnings.maxOvers);
+      const maxPerBowler = getMaxOversPerBowler(match.format, currentInnings.maxOvers);
       const nextBowler = await pickEligibleBowler(
         matchObjectId,
-        activeInnings.inningsNumber,
+        currentInnings.inningsNumber,
         bowlTeamId,
         xi,
-        activeInnings.lastOverBowler?.toString(),
+        currentInnings.lastOverBowler?.toString(),
         maxPerBowler,
       );
       if (!nextBowler) {
-        const completed = await completeInnings(matchId, activeInnings.inningsNumber, "manual");
+        const completed = await completeInnings(matchId, currentInnings.inningsNumber, "manual");
         broadcastInningsUpdated(matchId, completed);
         return;
       }
-      const updated = await setNextBowler(matchId, activeInnings.inningsNumber, nextBowler);
+      const updated = await setNextBowler(matchId, currentInnings.inningsNumber, nextBowler);
       broadcastInningsUpdated(matchId, updated);
-      return;
+      const refreshed = await Innings.findById(currentInnings._id).lean();
+      if (!refreshed || refreshed.status !== "in_progress") return;
+      currentInnings = refreshed;
     }
 
-    const delivery = generateRealisticDelivery(activeInnings.legalBalls);
+    const delivery = generateRealisticDelivery(currentInnings.legalBalls);
     const result = await recordDelivery(
       matchId,
-      activeInnings.inningsNumber,
+      currentInnings.inningsNumber,
       adminUserId,
       {
         ...delivery,
-        expectedSequence: activeInnings.lastBallSequence,
+        expectedSequence: currentInnings.lastBallSequence,
       },
     );
 

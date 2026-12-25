@@ -313,12 +313,15 @@ async function processCommentaryJob(
     return;
   }
 
-  const existing = await Commentary.exists({
+  const existing = await Commentary.findOne({
     matchId: matchObjectId,
     eventSequence: ctx.eventSequence,
     type: ctx.type,
-  });
-  if (existing) return;
+  }).lean();
+  // Skip only if already enhanced by Gemini (or if Gemini is disabled/skipped and fallback already exists)
+  if (existing && (existing.generatedBy === "gemini" || forceFallback || !isGeminiConfigured())) {
+    return;
+  }
 
   let text: string;
   let generatedBy: "gemini" | "fallback" = "fallback";
@@ -334,6 +337,7 @@ async function processCommentaryJob(
     } catch (err) {
       lastError = err instanceof Error ? err.message.slice(0, 280) : "Gemini unavailable";
       console.error(`[Commentary] Gemini failed for seq ${ctx.eventSequence}: ${lastError}`);
+      if (existing) return;
       text = buildFallbackCommentary(ctx);
       generatedBy = "fallback";
     }
@@ -349,23 +353,39 @@ async function processCommentaryJob(
   }
 
   try {
-    const created = await Commentary.create({
-      matchId: matchObjectId,
-      inningsNumber: ctx.inningsNumber,
-      over: ctx.over,
-      ball: ctx.ball,
-      eventSequence: ctx.eventSequence,
-      type: ctx.type,
-      commentary: text.slice(0, 600),
-      generatedBy,
-      status: "published",
-      cycleId: ctx.cycleId,
-      model,
-      attempts: 1,
-      lastError,
-    });
+    const saved = existing
+      ? await Commentary.findByIdAndUpdate(
+          existing._id,
+          {
+            $set: {
+              commentary: text.slice(0, 600),
+              generatedBy,
+              model,
+              lastError,
+              status: "published",
+            },
+            $inc: { attempts: 1 },
+          },
+          { returnDocument: "after" },
+        )
+      : await Commentary.create({
+          matchId: matchObjectId,
+          inningsNumber: ctx.inningsNumber,
+          over: ctx.over,
+          ball: ctx.ball,
+          eventSequence: ctx.eventSequence,
+          type: ctx.type,
+          commentary: text.slice(0, 600),
+          generatedBy,
+          status: "published",
+          cycleId: ctx.cycleId,
+          model,
+          attempts: 1,
+          lastError,
+        });
 
-    const formatted = formatCommentary(created);
+    if (!saved) return;
+    const formatted = formatCommentary(saved);
     broadcastCommentaryGenerated(ctx.matchId, formatted as unknown as { eventSequence: number } & Record<string, unknown>);
     // Non-blocking async ElevenLabs TTS generation (never delays scoring or 2s simulator)
     scheduleCommentaryAudio(ctx.matchId, formatted);
@@ -495,6 +515,82 @@ export function scheduleBallCommentary(
     innings,
     enqueuedAt: Date.now(),
   };
+
+  // Priority 1 guarantee: persist a deterministic fallback record immediately (non-blocking)
+  // so queue pressure, worker restarts, or Gemini outages can NEVER leave a ball without commentary.
+  // BullMQ worker asynchronously upgrades this exact document when Gemini succeeds.
+  const extras = (ball.extras as { type?: string; total?: number } | undefined) ?? {};
+  const wicket =
+    (ball.wicket as { isWicket?: boolean; kind?: string; playerOut?: unknown; fielder?: unknown } | undefined) ?? {};
+  const fallbackText = buildFallbackCommentary({
+    matchId,
+    cycleId,
+    format: "T20",
+    venue: "",
+    inningsNumber: Number(innings.inningsNumber ?? ball.inningsNumber ?? 1),
+    over: Number(ball.over ?? 0),
+    ball: Number(ball.ballInOver ?? 0),
+    eventSequence: sequence,
+    type,
+    battingTeam: "Batting Team",
+    bowlingTeam: "Bowling Team",
+    striker: resolveName(ball.striker, "Batter"),
+    nonStriker: resolveName(ball.nonStriker, "Non-striker"),
+    bowler: resolveName(ball.bowler, "Bowler"),
+    runsOffBat: Number(ball.runsOffBat ?? 0),
+    totalRunsOnBall: Number(ball.totalRuns ?? 0),
+    extraType: extras.type ?? "none",
+    extraRuns: Number(extras.total ?? 0),
+    isBoundary: Boolean(ball.isBoundary),
+    boundaryType: (ball.boundaryType as "none" | "four" | "six") ?? "none",
+    isWicket: Boolean(wicket.isWicket),
+    wicketKind: wicket.kind,
+    playerOut: wicket.playerOut ? resolveName(wicket.playerOut, "Batter") : undefined,
+    fielder: wicket.fielder ? resolveName(wicket.fielder, "Fielder") : undefined,
+    score: Number(innings.totalRuns ?? 0),
+    wickets: Number(innings.wickets ?? 0),
+    overs: String(innings.overs ?? "0.0"),
+    runRate: Number(innings.runRate ?? 0),
+    requiredRunRate:
+      innings.requiredRunRate === null || innings.requiredRunRate === undefined
+        ? null
+        : Number(innings.requiredRunRate),
+    target:
+      innings.target === null || innings.target === undefined ? null : Number(innings.target),
+    overCompleted: Boolean(ball.overCompleted),
+    inningsCompleted: Boolean(ball.inningsCompleted),
+    endReason: (innings.endReason as string | null) ?? null,
+    maxOvers: (innings.maxOvers as number | null) ?? null,
+    recentBalls: [],
+  });
+
+  void Commentary.updateOne(
+    {
+      matchId: new mongoose.Types.ObjectId(matchId),
+      eventSequence: sequence,
+      type,
+    },
+    {
+      $setOnInsert: {
+        matchId: new mongoose.Types.ObjectId(matchId),
+        inningsNumber: Number(innings.inningsNumber ?? ball.inningsNumber ?? 1),
+        over: Number(ball.over ?? 0),
+        ball: Number(ball.ballInOver ?? 0),
+        eventSequence: sequence,
+        type,
+        commentary: fallbackText.slice(0, 600),
+        generatedBy: "fallback",
+        status: "published",
+        cycleId,
+        model: null,
+        attempts: 1,
+        lastError: null,
+      },
+    },
+    { upsert: true },
+  ).catch(() => {
+    // Non-blocking safeguard; BullMQ job will also persist if this transient write fails
+  });
 
   const priorityMap: Record<CommentaryType, number> = {
     WICKET_ANNOUNCEMENT: 100,
