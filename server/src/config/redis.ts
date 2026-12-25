@@ -10,12 +10,16 @@ export interface RedisMatchEnvelope {
 
 const INSTANCE_ID = randomUUID();
 const CHANNEL_PREFIX = "krikbuzz:match:";
+const SETTINGS_INVALIDATE_CHANNEL = "krikbuzz:settings:invalidate";
+const AUDIO_KEY_PREFIX = "krikbuzz:audio:";
+const MATCH_CYCLE_SUFFIX = ":cycle";
 
 let cmdClient: Redis | null = null;
 let pubClient: Redis | null = null;
 let subClient: Redis | null = null;
 let initialized = false;
 let matchEventHandler: ((envelope: RedisMatchEnvelope) => void) | null = null;
+const settingsInvalidationHandlers = new Set<() => void>();
 export type RedisSubscribeStatus = "subscribed" | "unavailable" | "failed";
 
 const subscribedChannels = new Set<string>();
@@ -98,16 +102,29 @@ export function initRedis(
   attachErrorLog("pub", pubClient);
   attachErrorLog("sub", subClient);
 
-  // Re-subscribe all active match channels automatically after a Redis reconnect/restart
+  // Re-subscribe all active match channels & settings invalidation channel after a Redis reconnect
   subClient.on("ready", () => {
-    if (subscribedChannels.size === 0 || !subClient) return;
-    const channels = Array.from(subscribedChannels);
+    if (!subClient) return;
+    const channels = [SETTINGS_INVALIDATE_CHANNEL, ...Array.from(subscribedChannels)];
     void subClient.subscribe(...channels).catch((err) => {
       console.warn("[Redis:sub] Failed to resubscribe:", err instanceof Error ? err.message : err);
     });
   });
 
   subClient.on("message", (channel: string, rawMessage: string) => {
+    if (channel === SETTINGS_INVALIDATE_CHANNEL) {
+      try {
+        const msg = JSON.parse(rawMessage) as { originInstanceId?: string };
+        if (msg.originInstanceId === INSTANCE_ID) return;
+        for (const handler of settingsInvalidationHandlers) {
+          handler();
+        }
+      } catch {
+        // Ignore malformed invalidation frames
+      }
+      return;
+    }
+
     if (!channel.startsWith(CHANNEL_PREFIX) || !matchEventHandler) return;
     try {
       const envelope = JSON.parse(rawMessage) as RedisMatchEnvelope;
@@ -235,18 +252,41 @@ return { current, ttl }
 `;
 
 /**
- * Distributed atomic fixed-window chat rate limiter using a Redis Lua script.
- * Returns null if Redis is unavailable so caller can gracefully fall back to in-memory.
+ * Registers a callback invoked when another instance updates runtime settings.
  */
-export async function checkRedisChatRateLimit(
-  userId: string,
-  matchKey: string,
-  maxMessages: number,
+export function onSettingsInvalidated(handler: () => void): void {
+  settingsInvalidationHandlers.add(handler);
+}
+
+/**
+ * Publishes a runtime settings cache-invalidation event so peer instances reload from MongoDB.
+ */
+export function publishSettingsInvalidation(): void {
+  if (!isRedisConfigured() || !pubClient || pubClient.status !== "ready") return;
+  void pubClient
+    .publish(
+      SETTINGS_INVALIDATE_CHANNEL,
+      JSON.stringify({ originInstanceId: INSTANCE_ID, ts: Date.now() }),
+    )
+    .catch((err: unknown) => {
+      console.warn(
+        "[Redis:pub] Failed to publish settings invalidation:",
+        err instanceof Error ? err.message : err,
+      );
+    });
+}
+
+/**
+ * Generic atomic fixed-window rate limiter using Redis Lua.
+ * Returns null if Redis is not configured or unavailable so caller can fall back gracefully.
+ */
+export async function checkRedisGenericRateLimit(
+  key: string,
+  maxRequests: number,
   windowMs: number,
-): Promise<{ allowed: boolean; retryAfterSeconds: number } | null> {
+): Promise<{ allowed: boolean; count: number; retryAfterSeconds: number } | null> {
   if (!cmdClient || cmdClient.status !== "ready") return null;
 
-  const key = `krikbuzz:rl:chat:${matchKey}:${userId}`;
   try {
     const result = (await cmdClient.eval(
       RATE_LIMIT_LUA,
@@ -257,12 +297,133 @@ export async function checkRedisChatRateLimit(
 
     const count = Number(result[0]);
     const ttlMs = Number(result[1]);
+    const allowed = count <= maxRequests;
+    const retryAfterSeconds = allowed
+      ? 0
+      : Math.max(1, Math.ceil(Math.max(ttlMs, 1000) / 1000));
+    return { allowed, count, retryAfterSeconds };
+  } catch {
+    return null;
+  }
+}
 
-    if (count > maxMessages) {
-      const retryAfterSeconds = Math.max(1, Math.ceil(Math.max(ttlMs, 1000) / 1000));
-      return { allowed: false, retryAfterSeconds };
-    }
-    return { allowed: true, retryAfterSeconds: 0 };
+/**
+ * Distributed atomic fixed-window chat rate limiter using a Redis Lua script.
+ * Returns null if Redis is unavailable so caller can gracefully fall back to in-memory.
+ */
+export async function checkRedisChatRateLimit(
+  userId: string,
+  matchKey: string,
+  maxMessages: number,
+  windowMs: number,
+): Promise<{ allowed: boolean; retryAfterSeconds: number } | null> {
+  const res = await checkRedisGenericRateLimit(
+    `krikbuzz:rl:chat:${matchKey}:${userId}`,
+    maxMessages,
+    windowMs,
+  );
+  if (!res) return null;
+  return { allowed: res.allowed, retryAfterSeconds: res.retryAfterSeconds };
+}
+
+export interface RedisAudioClipRecord {
+  buffer: Buffer;
+  contentType: string;
+  commentaryId: string;
+  matchId: string;
+  eventSequence: number;
+  createdAt: number;
+}
+
+/**
+ * Stores synthesized ElevenLabs MP3 audio and metadata in Redis with TTL.
+ */
+export async function setRedisAudioClip(
+  clip: RedisAudioClipRecord,
+  ttlSeconds: number,
+): Promise<boolean> {
+  if (!cmdClient || cmdClient.status !== "ready") return false;
+  const key = `${AUDIO_KEY_PREFIX}${clip.commentaryId}`;
+  try {
+    await cmdClient.hset(key, {
+      matchId: clip.matchId,
+      eventSequence: String(clip.eventSequence),
+      contentType: clip.contentType,
+      createdAt: String(clip.createdAt),
+      buffer: clip.buffer,
+    });
+    await cmdClient.expire(key, Math.max(60, Math.floor(ttlSeconds)));
+    return true;
+  } catch (err) {
+    console.warn(
+      `[Redis:audio] Failed to store clip=${clip.commentaryId}:`,
+      err instanceof Error ? err.message : err,
+    );
+    return false;
+  }
+}
+
+/**
+ * Retrieves synthesized ElevenLabs MP3 audio and metadata from Redis.
+ */
+export async function getRedisAudioClip(
+  commentaryId: string,
+): Promise<RedisAudioClipRecord | null> {
+  if (!cmdClient || cmdClient.status !== "ready") return null;
+  const key = `${AUDIO_KEY_PREFIX}${commentaryId}`;
+  try {
+    const [matchId, eventSeqRaw, contentType, createdAtRaw, buffer] = await Promise.all([
+      cmdClient.hget(key, "matchId"),
+      cmdClient.hget(key, "eventSequence"),
+      cmdClient.hget(key, "contentType"),
+      cmdClient.hget(key, "createdAt"),
+      cmdClient.hgetBuffer(key, "buffer"),
+    ]);
+    if (!matchId || !buffer || buffer.length === 0) return null;
+    return {
+      buffer,
+      contentType: contentType || "audio/mpeg",
+      commentaryId,
+      matchId,
+      eventSequence: Number.parseInt(eventSeqRaw || "0", 10) || 0,
+      createdAt: Number.parseInt(createdAtRaw || String(Date.now()), 10) || Date.now(),
+    };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Stores the current match cycle ID in Redis so all instances/workers share stale-cycle validation.
+ */
+export async function setRedisMatchCycleId(
+  matchId: string,
+  cycleId: string,
+  ttlSeconds = 86_400,
+): Promise<void> {
+  if (!cmdClient || cmdClient.status !== "ready") return;
+  try {
+    await cmdClient.set(
+      `${CHANNEL_PREFIX}${matchId}${MATCH_CYCLE_SUFFIX}`,
+      cycleId,
+      "EX",
+      ttlSeconds,
+    );
+  } catch (err) {
+    console.warn(
+      `[Redis:cycle] Failed to store cycle for match=${matchId}:`,
+      err instanceof Error ? err.message : err,
+    );
+  }
+}
+
+/**
+ * Reads the shared match cycle ID from Redis (returns null if unavailable or unset).
+ */
+export async function getRedisMatchCycleId(matchId: string): Promise<string | null> {
+  if (!cmdClient || cmdClient.status !== "ready") return null;
+  try {
+    return await cmdClient.get(`${CHANNEL_PREFIX}${matchId}${MATCH_CYCLE_SUFFIX}`);
   } catch {
     return null;
   }
@@ -284,29 +445,34 @@ return 0
 
 /**
  * Acquires a distributed leader lease with expiry (NX + PX).
- * Returns true in single-instance mode when Redis is not configured.
+ * - Single-instance mode (Redis NOT configured): returns true.
+ * - Multi-instance mode (Redis IS configured but unavailable/error): FAILS CLOSED (returns false).
  */
 export async function acquireDistributedLock(
   lockKey: string,
   ttlMs: number,
 ): Promise<boolean> {
-  if (!cmdClient || cmdClient.status !== "ready") return true;
+  if (!isRedisConfigured()) return true;
+  if (!cmdClient || cmdClient.status !== "ready") return false;
   try {
     const res = await cmdClient.set(lockKey, INSTANCE_ID, "PX", ttlMs, "NX");
     return res === "OK";
   } catch {
-    return true;
+    return false;
   }
 }
 
 /**
  * Atomically renews a lease ONLY if this instance still owns it.
+ * - Single-instance mode (Redis NOT configured): returns true.
+ * - Multi-instance mode (Redis IS configured but unavailable/error): FAILS CLOSED (returns false).
  */
 export async function renewDistributedLock(
   lockKey: string,
   ttlMs: number,
 ): Promise<boolean> {
-  if (!cmdClient || cmdClient.status !== "ready") return true;
+  if (!isRedisConfigured()) return true;
+  if (!cmdClient || cmdClient.status !== "ready") return false;
   try {
     const res = await cmdClient.eval(
       RENEW_LOCK_LUA,
@@ -317,7 +483,7 @@ export async function renewDistributedLock(
     );
     return Number(res) === 1;
   } catch {
-    return true;
+    return false;
   }
 }
 
@@ -330,6 +496,60 @@ export async function releaseDistributedLock(lockKey: string): Promise<void> {
     await cmdClient.eval(RELEASE_LOCK_LUA, 1, lockKey, INSTANCE_ID);
   } catch {
     // Lease will expire naturally via TTL
+  }
+}
+
+export interface RedisServerInfo {
+  available: boolean;
+  redisVersion: string | null;
+  usedMemoryHuman: string | null;
+  connectedClients: number | null;
+  uptimeSeconds: number | null;
+  totalKeys: number | null;
+}
+
+/**
+ * Safely inspects lightweight Redis server stats (INFO + DBSIZE) for the Admin inspector modal.
+ */
+export async function getRedisServerInfo(): Promise<RedisServerInfo> {
+  if (!cmdClient || cmdClient.status !== "ready") {
+    return {
+      available: false,
+      redisVersion: null,
+      usedMemoryHuman: null,
+      connectedClients: null,
+      uptimeSeconds: null,
+      totalKeys: null,
+    };
+  }
+  try {
+    const [infoRaw, totalKeys] = await Promise.all([
+      cmdClient.info(),
+      cmdClient.dbsize(),
+    ]);
+    const pick = (key: string): string | null => {
+      const m = infoRaw.match(new RegExp(`^${key}:(.+)$`, "m"));
+      return m?.[1]?.trim() ?? null;
+    };
+    const clientsRaw = pick("connected_clients");
+    const uptimeRaw = pick("uptime_in_seconds");
+    return {
+      available: true,
+      redisVersion: pick("redis_version"),
+      usedMemoryHuman: pick("used_memory_human"),
+      connectedClients: clientsRaw ? Number.parseInt(clientsRaw, 10) : null,
+      uptimeSeconds: uptimeRaw ? Number.parseInt(uptimeRaw, 10) : null,
+      totalKeys,
+    };
+  } catch {
+    return {
+      available: false,
+      redisVersion: null,
+      usedMemoryHuman: null,
+      connectedClients: null,
+      uptimeSeconds: null,
+      totalKeys: null,
+    };
   }
 }
 

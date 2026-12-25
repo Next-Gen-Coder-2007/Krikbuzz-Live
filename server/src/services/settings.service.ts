@@ -1,4 +1,5 @@
 import mongoose from "mongoose";
+import { onSettingsInvalidated } from "../config/redis.js";
 import { AppSettings } from "../models/settings.model.js";
 
 export interface RuntimeSettings {
@@ -105,6 +106,11 @@ export function setCachedRuntimeSettings(settings: RuntimeSettings): void {
 export function invalidateRuntimeSettingsCache(): void {
   cacheExpiresAt = 0;
 }
+
+// Immediately drop local cache when another backend instance updates global settings
+onSettingsInvalidated(() => {
+  invalidateRuntimeSettingsCache();
+});
 
 export function getCachedRuntimeSettings(): RuntimeSettings {
   return cachedSettings;

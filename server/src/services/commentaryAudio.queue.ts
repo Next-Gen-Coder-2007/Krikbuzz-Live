@@ -1,6 +1,7 @@
 import {
   broadcastCommentaryAudioReady,
   getMatchCycleId,
+  getSharedMatchCycleId,
 } from "../websocket/matchSocket.js";
 import {
   enqueueBullMQAudio,
@@ -67,7 +68,7 @@ export async function runCommentaryAudioJob(data: AudioJobData): Promise<void> {
     return;
   }
 
-  const currentCycle = getMatchCycleId(matchId);
+  const currentCycle = await getSharedMatchCycleId(matchId);
   if (cycleId && currentCycle && cycleId !== currentCycle) {
     recordDroppedStaleAudio();
     return;
@@ -83,7 +84,7 @@ export async function runCommentaryAudioJob(data: AudioJobData): Promise<void> {
 
   // Re-check staleness after TTS latency so outdated audio is never broadcast
   const latestSeq = latestSeqByMatch.get(matchId) ?? 0;
-  const afterCycle = getMatchCycleId(matchId);
+  const afterCycle = await getSharedMatchCycleId(matchId);
   if (cycleId && afterCycle && cycleId !== afterCycle) {
     recordDroppedStaleAudio();
     return;

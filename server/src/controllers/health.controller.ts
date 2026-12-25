@@ -15,13 +15,16 @@ export const getReadiness: RequestHandler = async (_req, res) => {
   const dbConnected = mongoose.connection.readyState === 1;
   const gemini = getGeminiMetrics();
   const bullmq = await getBullMQMetrics();
-  const statusCode = dbConnected ? 200 : 503;
+  const redis = getRedisMetrics();
+  const redisHealthy = !redis.configured || redis.ready;
+  const isReady = dbConnected && redisHealthy;
+  const statusCode = isReady ? 200 : 503;
 
   res.status(statusCode).json({
-    status: dbConnected ? "ready" : "degraded",
+    status: isReady ? "ready" : "degraded",
     database: dbConnected ? "connected" : "disconnected",
     websocket: getWebSocketStats(),
-    redis: getRedisMetrics(),
+    redis,
     bullmq,
     commentary: {
       geminiConfigured: gemini.configured,

@@ -1,4 +1,5 @@
 import type { CommentaryType } from "./commentary.types.js";
+import { getRedisAudioClip, setRedisAudioClip } from "../config/redis.js";
 import { getCachedRuntimeSettings } from "./settings.service.js";
 
 export interface ElevenLabsVoiceSettings {
@@ -34,8 +35,12 @@ const DEFAULT_VOICE_ID = "pNInz6obpgDQGcFmaJgB";
 const DEFAULT_TIMEOUT_MS = 8_000;
 const MAX_CACHE_ENTRIES = 60;
 const CACHE_TTL_MS = 10 * 60 * 1000;
+const LIVE_REDIS_TTL_SEC = 10 * 60; // 10 minutes
+const RESULT_REDIS_TTL_SEC = 24 * 60 * 60; // 24 hours
 
 const audioCache = new Map<string, CachedAudioClip>();
+// Coalesce concurrent synthesis requests for the same commentaryId to avoid duplicate ElevenLabs billing
+const inFlightSynthesis = new Map<string, Promise<CachedAudioClip>>();
 
 const metrics: ElevenLabsMetrics = {
   requests: 0,
@@ -175,12 +180,33 @@ function pruneExpiredCache(): void {
   }
 }
 
-export function getCachedCommentaryAudio(commentaryId: string): CachedAudioClip | null {
+function storeLocalCache(clip: CachedAudioClip): void {
   pruneExpiredCache();
-  const clip = audioCache.get(commentaryId);
-  if (!clip) return null;
-  metrics.cacheHits += 1;
-  return clip;
+  audioCache.set(clip.commentaryId, clip);
+  while (audioCache.size > MAX_CACHE_ENTRIES) {
+    const oldestKey = audioCache.keys().next().value;
+    if (oldestKey !== undefined) audioCache.delete(oldestKey);
+  }
+}
+
+export async function getCachedCommentaryAudio(
+  commentaryId: string,
+): Promise<CachedAudioClip | null> {
+  pruneExpiredCache();
+  const local = audioCache.get(commentaryId);
+  if (local) {
+    metrics.cacheHits += 1;
+    return local;
+  }
+
+  const fromRedis = await getRedisAudioClip(commentaryId);
+  if (fromRedis) {
+    metrics.cacheHits += 1;
+    storeLocalCache(fromRedis);
+    return fromRedis;
+  }
+
+  return null;
 }
 
 export function deleteCachedAudioForMatch(matchId: string): void {
@@ -198,83 +224,94 @@ export async function synthesizeCommentaryAudio(params: {
   type: CommentaryType;
   text: string;
 }): Promise<CachedAudioClip> {
-  const existing = audioCache.get(params.commentaryId);
-  if (existing && Date.now() - existing.createdAt <= CACHE_TTL_MS) {
-    metrics.cacheHits += 1;
+  const existing = await getCachedCommentaryAudio(params.commentaryId);
+  if (existing) {
     return existing;
   }
 
-  const config = getElevenLabsConfig();
-  if (!config.apiKey) {
-    throw new Error("ELEVENLABS_API_KEY is not configured.");
+  const inflight = inFlightSynthesis.get(params.commentaryId);
+  if (inflight) {
+    return inflight;
   }
 
-  const speechText = prepareCricketSpeechText(params.text, params.type);
-  const voiceSettings = getVoiceSettingsForEvent(params.type);
-  const url = `https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(config.voiceId)}?output_format=mp3_44100_128`;
+  const run = (async (): Promise<CachedAudioClip> => {
+    const config = getElevenLabsConfig();
+    if (!config.apiKey) {
+      throw new Error("ELEVENLABS_API_KEY is not configured.");
+    }
 
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), config.timeoutMs);
-  timer.unref?.();
+    const speechText = prepareCricketSpeechText(params.text, params.type);
+    const voiceSettings = getVoiceSettingsForEvent(params.type);
+    const url = `https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(config.voiceId)}?output_format=mp3_44100_128`;
 
-  const startedAt = performance.now();
-  metrics.requests += 1;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), config.timeoutMs);
+    timer.unref?.();
 
+    const startedAt = performance.now();
+    metrics.requests += 1;
+
+    try {
+      const response = await fetch(url, {
+        method: "POST",
+        headers: {
+          "xi-api-key": config.apiKey,
+          "Content-Type": "application/json",
+          Accept: "audio/mpeg",
+        },
+        body: JSON.stringify({
+          text: speechText,
+          model_id: config.modelId,
+          voice_settings: voiceSettings,
+        }),
+        signal: controller.signal,
+      });
+
+      if (!response.ok) {
+        const errBody = await response.text().catch(() => "");
+        throw new Error(
+          `ElevenLabs API ${response.status}: ${errBody.slice(0, 180) || response.statusText}`,
+        );
+      }
+
+      const arrayBuffer = await response.arrayBuffer();
+      const buffer = Buffer.from(arrayBuffer);
+      if (buffer.length === 0) {
+        throw new Error("ElevenLabs returned an empty audio stream.");
+      }
+
+      const clip: CachedAudioClip = {
+        buffer,
+        contentType: "audio/mpeg",
+        commentaryId: params.commentaryId,
+        matchId: params.matchId,
+        eventSequence: params.eventSequence,
+        createdAt: Date.now(),
+      };
+
+      storeLocalCache(clip);
+      const ttlSeconds =
+        params.type === "MATCH_RESULT" ? RESULT_REDIS_TTL_SEC : LIVE_REDIS_TTL_SEC;
+      await setRedisAudioClip(clip, ttlSeconds);
+
+      metrics.successes += 1;
+      metrics.lastLatencyMs = Math.round(performance.now() - startedAt);
+      metrics.lastError = null;
+      return clip;
+    } catch (err) {
+      metrics.failures += 1;
+      metrics.lastLatencyMs = Math.round(performance.now() - startedAt);
+      metrics.lastError = err instanceof Error ? err.message.slice(0, 240) : "Unknown TTS error";
+      throw err;
+    } finally {
+      clearTimeout(timer);
+    }
+  })();
+
+  inFlightSynthesis.set(params.commentaryId, run);
   try {
-    const response = await fetch(url, {
-      method: "POST",
-      headers: {
-        "xi-api-key": config.apiKey,
-        "Content-Type": "application/json",
-        Accept: "audio/mpeg",
-      },
-      body: JSON.stringify({
-        text: speechText,
-        model_id: config.modelId,
-        voice_settings: voiceSettings,
-      }),
-      signal: controller.signal,
-    });
-
-    if (!response.ok) {
-      const errBody = await response.text().catch(() => "");
-      throw new Error(
-        `ElevenLabs API ${response.status}: ${errBody.slice(0, 180) || response.statusText}`,
-      );
-    }
-
-    const arrayBuffer = await response.arrayBuffer();
-    const buffer = Buffer.from(arrayBuffer);
-    if (buffer.length === 0) {
-      throw new Error("ElevenLabs returned an empty audio stream.");
-    }
-
-    const clip: CachedAudioClip = {
-      buffer,
-      contentType: "audio/mpeg",
-      commentaryId: params.commentaryId,
-      matchId: params.matchId,
-      eventSequence: params.eventSequence,
-      createdAt: Date.now(),
-    };
-
-    pruneExpiredCache();
-    audioCache.set(params.commentaryId, clip);
-    while (audioCache.size > MAX_CACHE_ENTRIES) {
-      const oldestKey = audioCache.keys().next().value;
-      if (oldestKey !== undefined) audioCache.delete(oldestKey);
-    }
-
-    metrics.successes += 1;
-    metrics.lastLatencyMs = Math.round(performance.now() - startedAt);
-    metrics.lastError = null;
-    return clip;
-  } catch (err) {
-    metrics.failures += 1;
-    metrics.lastLatencyMs = Math.round(performance.now() - startedAt);
-    metrics.lastError = err instanceof Error ? err.message.slice(0, 240) : "Unknown TTS error";
-    throw err;
+    return await run;
   } finally {
-    clearTimeout(timer);
+    inFlightSynthesis.delete(params.commentaryId);
   }
 }

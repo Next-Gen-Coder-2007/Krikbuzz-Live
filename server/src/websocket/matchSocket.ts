@@ -5,10 +5,12 @@ import { Ball } from "../models/ball.model.js";
 import { Innings } from "../models/innings.model.js";
 import { formatBall, formatInnings } from "../services/scoring.service.js";
 import {
+  getRedisMatchCycleId,
   initRedis,
   isRedisConfigured,
   isRedisReady,
   publishMatchEvent,
+  setRedisMatchCycleId,
   subscribeMatchChannel,
   unsubscribeMatchChannel,
   type RedisMatchEnvelope,
@@ -81,9 +83,19 @@ export function registerDemoMatchResolver(resolver: () => Promise<string>): void
 
 export function setMatchCycleId(matchId: string, cycleId: string): void {
   matchCycles.set(matchId, cycleId);
+  void setRedisMatchCycleId(matchId, cycleId);
 }
 
 export function getMatchCycleId(matchId: string): string | null {
+  return matchCycles.get(matchId) ?? null;
+}
+
+export async function getSharedMatchCycleId(matchId: string): Promise<string | null> {
+  const fromRedis = await getRedisMatchCycleId(matchId);
+  if (fromRedis) {
+    matchCycles.set(matchId, fromRedis);
+    return fromRedis;
+  }
   return matchCycles.get(matchId) ?? null;
 }
 

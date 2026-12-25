@@ -1,6 +1,7 @@
 import type { RequestHandler } from "express";
 import mongoose from "mongoose";
 import { z } from "zod";
+import { publishSettingsInvalidation } from "../config/redis.js";
 import { AppSettings } from "../models/settings.model.js";
 import {
   formatRuntimeSettings,
@@ -94,6 +95,7 @@ export const updateSettings: RequestHandler = async (req, res) => {
       updated as unknown as Record<string, unknown> & { updatedAt?: Date },
     );
     setCachedRuntimeSettings(formatted);
+    publishSettingsInvalidation();
 
     res.status(200).json({
       settings: formatted,
