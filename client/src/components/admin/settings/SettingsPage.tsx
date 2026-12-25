@@ -224,7 +224,7 @@ export default function SettingsPage() {
               }
               className="h-4 w-4 rounded border-[#CBD5E1] text-[#6D28D9]"
             />
-            Enable Gemini AI commentary generation
+            Enable Gemini AI service (commentary, Ask the Match, innings summaries & AI moderation)
           </label>
           <label className="inline-flex items-center gap-2.5 text-sm font-semibold text-[#1E293B] cursor-pointer">
             <input

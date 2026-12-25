@@ -33,6 +33,7 @@ interface FanLiveMatchPageProps {
   summaryModalOpen: boolean;
   onOpenSummaryModal: () => void;
   onCloseSummaryModal: () => void;
+  aiEnabled?: boolean;
   voicePlayer?: ReactNode;
 }
 
@@ -56,6 +57,7 @@ export default function FanLiveMatchPage({
   summaryModalOpen,
   onOpenSummaryModal,
   onCloseSummaryModal,
+  aiEnabled = true,
   voicePlayer,
 }: FanLiveMatchPageProps) {
   return (
@@ -113,7 +115,11 @@ export default function FanLiveMatchPage({
         }
         maxWidthClass="max-w-3xl"
       >
-        {currentInnings ? (
+        {!aiEnabled ? (
+          <p className="py-8 text-center text-sm font-semibold text-[#64748B]">
+            AI innings summary is currently disabled by an administrator.
+          </p>
+        ) : currentInnings ? (
           <InningsSummaryCard
             matchId={match.id}
             inningsNumber={currentInnings.inningsNumber}

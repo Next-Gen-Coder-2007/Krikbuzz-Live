@@ -3,6 +3,7 @@ import { z } from "zod";
 import { askMatchQuestion, getInningsSummary } from "../services/askMatch.service.js";
 import { resolveMatchIdOrDemo } from "../services/demoSimulator.service.js";
 import { ScoringRuleError } from "../services/scoring.engine.js";
+import { getRuntimeSettings } from "../services/settings.service.js";
 
 const askSchema = z.object({
   question: z.string().trim().min(2, "Please enter a question.").max(240),
@@ -24,6 +25,12 @@ export const askMatch: RequestHandler = async (req, res) => {
   }
 
   try {
+    const settings = await getRuntimeSettings();
+    if (!settings.geminiCommentaryEnabled) {
+      res.status(503).json({ error: "AI service is currently disabled by admin." });
+      return;
+    }
+
     const matchId = await resolveMatchIdOrDemo(rawMatchId);
     const result = await askMatchQuestion(matchId, parsed.data.question);
     res.status(200).json(result);
@@ -48,6 +55,12 @@ export const getMatchInningsSummary: RequestHandler = async (req, res) => {
   }
 
   try {
+    const settings = await getRuntimeSettings();
+    if (!settings.geminiCommentaryEnabled) {
+      res.status(503).json({ error: "AI service is currently disabled by admin." });
+      return;
+    }
+
     const matchId = await resolveMatchIdOrDemo(rawMatchId);
     const result = await getInningsSummary(matchId, rawInnings);
     res.status(200).json(result);

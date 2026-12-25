@@ -82,6 +82,7 @@ export default function Dashboard() {
   const [scorecardModalOpen, setScorecardModalOpen] = useState(false);
   const [summaryModalOpen, setSummaryModalOpen] = useState(false);
   const [elevenLabsVoiceEnabled, setElevenLabsVoiceEnabled] = useState(true);
+  const [geminiAiEnabled, setGeminiAiEnabled] = useState(true);
 
   const warnedRef = useRef(false);
   const activeMatchIdRef = useRef<string | null>(null);
@@ -157,12 +158,14 @@ export default function Dashboard() {
     let active = true;
     const loadPublicSettings = () => {
       api
-        .get<{ elevenLabsVoiceEnabled?: boolean }>("/settings/public")
+        .get<{ elevenLabsVoiceEnabled?: boolean; geminiCommentaryEnabled?: boolean }>("/settings/public")
         .then(({ data }) => {
           if (!active) return;
-          const enabled = data.elevenLabsVoiceEnabled !== false;
-          setElevenLabsVoiceEnabled(enabled);
-          if (!enabled) {
+          const voiceOn = data.elevenLabsVoiceEnabled !== false;
+          const aiOn = data.geminiCommentaryEnabled !== false;
+          setElevenLabsVoiceEnabled(voiceOn);
+          setGeminiAiEnabled(aiOn);
+          if (!voiceOn) {
             voiceRef.current.disable();
           }
         })
@@ -906,10 +909,24 @@ export default function Dashboard() {
                   </div>
                 ) : centreTab === "ask" ? (
                   <div className="flex min-h-0 flex-1 flex-col">
-                    <AskMatchPanel matchId={selectedMatch.id} />
+                    {geminiAiEnabled ? (
+                      <AskMatchPanel matchId={selectedMatch.id} />
+                    ) : (
+                      <div className="flex flex-1 items-center justify-center rounded-2xl border border-[#E2E8F0] bg-[#F8FAFC] p-8 text-center">
+                        <div>
+                          <p className="text-sm font-extrabold text-[#111827]">
+                            AI Service Disabled
+                          </p>
+                          <p className="mt-1 text-xs font-medium text-[#64748B]">
+                            Ask the Match AI is currently turned off by an administrator.
+                          </p>
+                        </div>
+                      </div>
+                    )}
                   </div>
                 ) : (
                   <FanLiveMatchPage
+                    aiEnabled={geminiAiEnabled}
                     match={selectedMatch}
                     currentInnings={currentInnings}
                     scorecardInnings={currentScorecardInnings}
