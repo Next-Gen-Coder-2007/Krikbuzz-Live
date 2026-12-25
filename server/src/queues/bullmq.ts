@@ -195,6 +195,82 @@ export async function getBullMQMetrics() {
   }
 }
 
+export interface BullMQJobPreview {
+  id: string;
+  name: string;
+  attemptsMade: number;
+  failedReason: string | null;
+  durationMs: number | null;
+  timestamp: number;
+  finishedOn: number | null;
+}
+
+async function inspectQueueDetails(queue: Queue) {
+  const [counts, failedJobs, completedJobs] = await Promise.all([
+    queue.getJobCounts("waiting", "active", "completed", "failed", "delayed"),
+    queue.getJobs(["failed"], 0, 4, false),
+    queue.getJobs(["completed"], 0, 4, false),
+  ]);
+
+  const toPreview = (job: {
+    id?: string;
+    name: string;
+    attemptsMade: number;
+    failedReason?: string;
+    timestamp: number;
+    processedOn?: number;
+    finishedOn?: number;
+  }): BullMQJobPreview => ({
+    id: String(job.id ?? ""),
+    name: job.name,
+    attemptsMade: job.attemptsMade,
+    failedReason: job.failedReason ? job.failedReason.slice(0, 220) : null,
+    durationMs:
+      job.processedOn && job.finishedOn && job.finishedOn >= job.processedOn
+        ? job.finishedOn - job.processedOn
+        : null,
+    timestamp: job.timestamp,
+    finishedOn: job.finishedOn ?? null,
+  });
+
+  return {
+    counts,
+    recentFailed: failedJobs.map(toPreview),
+    recentCompleted: completedJobs.map(toPreview),
+  };
+}
+
+export async function getBullMQDetailedAnalytics() {
+  if (!isBullMQEnabled() || !commentaryQueue || !audioQueue || !matchSummaryQueue) {
+    return {
+      enabled: false,
+      queues: null,
+    };
+  }
+
+  try {
+    const [commentary, audio, matchSummary] = await Promise.all([
+      inspectQueueDetails(commentaryQueue),
+      inspectQueueDetails(audioQueue),
+      inspectQueueDetails(matchSummaryQueue),
+    ]);
+    return {
+      enabled: true,
+      queues: {
+        commentary,
+        audio,
+        matchSummary,
+      },
+    };
+  } catch (err) {
+    return {
+      enabled: true,
+      error: err instanceof Error ? err.message : "Failed to inspect BullMQ queues",
+      queues: null,
+    };
+  }
+}
+
 export async function closeBullMQQueues(): Promise<void> {
   const queues = [commentaryQueue, audioQueue, matchSummaryQueue].filter(Boolean) as Queue[];
   commentaryQueue = null;

@@ -9,7 +9,9 @@ import { getCommentaryQueueStats } from "../services/commentary.queue.js";
 import { getDemoSimulatorStatus } from "../services/demoSimulator.service.js";
 import { getGeminiMetrics } from "../services/gemini.service.js";
 import { getElevenLabsMetrics } from "../services/elevenlabs.service.js";
-import { getBullMQMetrics } from "../queues/bullmq.js";
+import { getRedisMetrics, getRedisServerInfo } from "../config/redis.js";
+import { getBullMQDetailedAnalytics, getBullMQMetrics } from "../queues/bullmq.js";
+import { getBullMQWorkerStatus } from "../queues/workers.js";
 import { getWebSocketStats } from "../websocket/matchSocket.js";
 
 export const getAdminStats: RequestHandler = async (_req, res) => {
@@ -168,5 +170,27 @@ export const getAdminStats: RequestHandler = async (_req, res) => {
   } catch (err) {
     console.error("Failed to fetch admin stats:", err);
     res.status(500).json({ error: "Failed to fetch admin statistics." });
+  }
+};
+
+export const getAdminQueueAnalytics: RequestHandler = async (_req, res) => {
+  try {
+    const [redisInfo, bullmq] = await Promise.all([
+      getRedisServerInfo(),
+      getBullMQDetailedAnalytics(),
+    ]);
+
+    res.status(200).json({
+      redis: getRedisMetrics(),
+      redisInfo,
+      workers: getBullMQWorkerStatus(),
+      bullmq,
+      elevenlabs: getElevenLabsMetrics(),
+      websocket: getWebSocketStats(),
+      timestamp: new Date().toISOString(),
+    });
+  } catch (err) {
+    console.error("Failed to fetch queue analytics:", err);
+    res.status(500).json({ error: "Failed to load Redis and BullMQ analytics." });
   }
 };

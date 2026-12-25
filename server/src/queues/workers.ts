@@ -20,6 +20,18 @@ let audioWorker: Worker<AudioJobData> | null = null;
 let summaryWorker: Worker<MatchSummaryJobData> | null = null;
 let workerConnections: Redis[] = [];
 let workersStarted = false;
+let activeConcurrency = {
+  commentary: 0,
+  audio: 0,
+  matchSummary: 0,
+};
+
+export function getBullMQWorkerStatus() {
+  return {
+    started: workersStarted,
+    concurrency: { ...activeConcurrency },
+  };
+}
 
 function getPositiveIntEnv(name: string, fallback: number, max = 16): number {
   const raw = Number.parseInt(process.env[name] || String(fallback), 10);
@@ -54,6 +66,11 @@ export function startBullMQWorkers(): boolean {
   );
   const audioConcurrency = getPositiveIntEnv("BULLMQ_AUDIO_CONCURRENCY", 2, 6);
   const summaryConcurrency = getPositiveIntEnv("BULLMQ_SUMMARY_CONCURRENCY", 1, 4);
+  activeConcurrency = {
+    commentary: commentaryConcurrency,
+    audio: audioConcurrency,
+    matchSummary: summaryConcurrency,
+  };
 
   const commConn = createBullMQConnection("worker-commentary");
   const audioConn = createBullMQConnection("worker-audio");

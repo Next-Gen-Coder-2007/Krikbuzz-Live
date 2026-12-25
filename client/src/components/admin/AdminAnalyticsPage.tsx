@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useState } from "react";
-import { RefreshCw, Sparkles, Trophy, Users } from "lucide-react";
+import { Activity, RefreshCw, Sparkles, Trophy, Users } from "lucide-react";
 import { api, getApiErrorMessage } from "../../api/client.ts";
 import { useMessage } from "../../context/MessageContext.tsx";
 import Loader from "../Loader.tsx";
+import RedisBullMQModal from "./RedisBullMQModal.tsx";
 import type { AdminStatsResponse } from "./adminStatsTypes.ts";
 
 function BarRow({
@@ -42,6 +43,7 @@ export default function AdminAnalyticsPage() {
   const [stats, setStats] = useState<AdminStatsResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+  const [queueModalOpen, setQueueModalOpen] = useState(false);
   const { showError } = useMessage();
 
   const fetchStats = useCallback(
@@ -259,15 +261,25 @@ export default function AdminAnalyticsPage() {
                 Redis-backed priority queues for Gemini commentary, ElevenLabs audio, and post-match summaries.
               </p>
             </div>
-            <span
-              className={`rounded-full px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wider ${
-                system.bullmq?.enabled && system.bullmq.queues
-                  ? "bg-[#DCFCE7] text-[#15803D]"
-                  : "bg-[#F1F5F9] text-[#475569]"
-              }`}
-            >
-              {system.bullmq?.enabled && system.bullmq.queues ? "Redis Active" : "In-Memory Fallback"}
-            </span>
+            <div className="flex items-center gap-2">
+              <span
+                className={`rounded-full px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wider ${
+                  system.bullmq?.enabled && system.bullmq.queues
+                    ? "bg-[#DCFCE7] text-[#15803D]"
+                    : "bg-[#F1F5F9] text-[#475569]"
+                }`}
+              >
+                {system.bullmq?.enabled && system.bullmq.queues ? "Redis Active" : "In-Memory Fallback"}
+              </span>
+              <button
+                type="button"
+                onClick={() => setQueueModalOpen(true)}
+                className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[#CBD5E1] bg-white px-3 text-[11px] font-bold text-[#111827] hover:bg-[#F8FAFC] cursor-pointer"
+              >
+                <Activity className="h-3.5 w-3.5 text-[#2563EB]" strokeWidth={2.25} />
+                Inspect Details
+              </button>
+            </div>
           </div>
 
           {system.bullmq?.queues ? (
@@ -350,6 +362,8 @@ export default function AdminAnalyticsPage() {
           </div>
         </div>
       </section>
+
+      <RedisBullMQModal open={queueModalOpen} onClose={() => setQueueModalOpen(false)} />
     </div>
   );
 }

@@ -1,5 +1,5 @@
 import { Router } from "express";
-import { getAdminStats } from "../controllers/admin.controller.js";
+import { getAdminQueueAnalytics, getAdminStats } from "../controllers/admin.controller.js";
 import { requireAdmin, requireAuth } from "../middleware/auth.middleware.js";
 
 const router = Router();
@@ -12,5 +12,6 @@ router.get("/", requireAuth, requireAdmin, (_req, res) => {
 });
 
 router.get("/stats", requireAuth, requireAdmin, getAdminStats);
+router.get("/queues", requireAuth, requireAdmin, getAdminQueueAnalytics);
 
 export default router;
