@@ -5,6 +5,7 @@
  * 3. Measures exact latency, generatedBy ("gemini" vs "fallback"), and factual outputs.
  */
 import "dotenv/config";
+import assert from "node:assert/strict";
 import mongoose from "mongoose";
 import { AppSettings } from "../dist/models/settings.model.js";
 import { Ball } from "../dist/models/ball.model.js";
@@ -14,8 +15,14 @@ import { publishSettingsInvalidation } from "../dist/config/redis.js";
 
 await mongoose.connect(process.env.MONGODB_URI);
 
+let prevGeminiEnabled;
 try {
-  // Enable global Gemini AI service
+  const existingSettings = await AppSettings.findOne({ key: "global" })
+    .select("geminiCommentaryEnabled")
+    .lean();
+  prevGeminiEnabled = existingSettings?.geminiCommentaryEnabled;
+
+  // Temporarily enable global Gemini AI service for the evaluation run
   await AppSettings.updateOne(
     { key: "global" },
     { $set: { geminiCommentaryEnabled: true } },
@@ -62,6 +69,16 @@ try {
     highlightsCount: Array.isArray(summaryRes.highlights) ? summaryRes.highlights.length : 0,
   };
 
+  for (const r of askResults) {
+    assert.equal(r.generatedBy, "gemini", `Expected gemini answer for: ${r.question}`);
+    assert.ok(r.latencyMs < 10_000, `AI latency too high (${r.latencyMs}ms) for: ${r.question}`);
+    assert.ok(r.answer.length > 10, `Answer too short for: ${r.question}`);
+  }
+  assert.match(askResults[0].answer, /197\/4|203\/3|Afghanistan/i, "Score answer must cite real match facts");
+  assert.equal(summaryEval.generatedBy, "gemini", "Expected gemini innings summary");
+  assert.ok(summaryEval.latencyMs < 10_000, `Summary latency too high: ${summaryEval.latencyMs}ms`);
+  assert.equal(summaryEval.highlightsCount, 3, "Expected exactly 3 grounded highlights");
+
   console.log(
     JSON.stringify(
       {
@@ -76,5 +93,13 @@ try {
     ),
   );
 } finally {
+  if (prevGeminiEnabled !== undefined) {
+    await AppSettings.updateOne(
+      { key: "global" },
+      { $set: { geminiCommentaryEnabled: prevGeminiEnabled } },
+    );
+    invalidateRuntimeSettingsCache();
+    publishSettingsInvalidation();
+  }
   await mongoose.disconnect();
 }

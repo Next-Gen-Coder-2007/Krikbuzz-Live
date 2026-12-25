@@ -147,20 +147,36 @@ const shutdown = (signal: string) => {
   // Step 1: Stop simulator & release Redis leader lease safely
   stopDemoSimulator();
 
-  // Step 2: Stop accepting new HTTP connections & wait for in-flight requests
+  // Step 2: Notify & close active WebSocket clients immediately so httpServer.close() never hangs
+  for (const client of wss.clients) {
+    try {
+      client.close(1001, "Server shutting down.");
+    } catch {
+      client.terminate();
+    }
+  }
+  const wsTerminateTimer = setTimeout(() => {
+    for (const client of wss.clients) {
+      client.terminate();
+    }
+  }, 1500);
+  wsTerminateTimer.unref?.();
+  wss.close();
+
+  // Step 3: Stop accepting new HTTP connections & wait for in-flight requests
   httpServer.close(() => {
-    // Step 3: Drain BullMQ workers safely, close queues, WebSockets, MongoDB, and Redis
+    clearTimeout(wsTerminateTimer);
+    // Step 4: Drain BullMQ workers safely, close queues, MongoDB, and Redis
     void Promise.allSettled([
       closeBullMQWorkers(),
       closeBullMQQueues(),
     ])
-      .then(() => {
-        wss.close();
-        return Promise.allSettled([
+      .then(() =>
+        Promise.allSettled([
           mongoose.disconnect(),
           closeRedisConnections(),
-        ]);
-      })
+        ]),
+      )
       .finally(() => {
         clearTimeout(forceTimer);
         console.log("[Shutdown] Clean shutdown complete.");

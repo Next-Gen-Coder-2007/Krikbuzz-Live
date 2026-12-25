@@ -128,6 +128,11 @@ try {
 
   const logsCombined = `${instA.getLogs()}\n${instB.getLogs()}`;
   const followerBlockedByLock = logsCombined.includes("currently owns the demo simulator");
+  assert.equal(
+    followerBlockedByLock,
+    true,
+    "Expected the second instance to be blocked by the distributed Redis simulator lock",
+  );
 
   console.log(
     JSON.stringify(

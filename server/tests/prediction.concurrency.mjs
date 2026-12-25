@@ -91,10 +91,17 @@ try {
   ]);
 
   const finalLock = await OverLock.findOne({ matchId, inningsNumber: 1, over: 5 }).lean();
+  const racePredCount = await Prediction.countDocuments({ matchId, inningsNumber: 1, over: 5 });
+  assert.equal(lockOutcome, "locked", "Lock transaction must succeed");
   assert.equal(finalLock?.locked, true, "OverLock must end strictly locked");
   assert.ok(
     predOutcome === "accepted_before_lock" || predOutcome === "rejected_locked",
     `Unexpected prediction outcome: ${predOutcome}`,
+  );
+  assert.equal(
+    racePredCount,
+    predOutcome === "accepted_before_lock" ? 1 : 0,
+    "Persisted prediction count must strictly match the transaction serialization outcome",
   );
 
   // 2. Clean & test multi-user unique index + leaderboard scoring on over 6
