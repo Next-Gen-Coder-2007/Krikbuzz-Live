@@ -298,15 +298,39 @@ const MODERATION_INSTRUCTION = [
 ].join("\n");
 
 const ABUSIVE_FALLBACK_PATTERNS: RegExp[] = [
-  /\b(fuck|fucking|motherfucker|bitch|asshole|bastard|dickhead|slut|whore)\b/i,
+  /\b(fuck|fucking|motherfucker|bitch|asshole|bastard|dickhead|slut|whore|cunt|shithead|bullshit)\b/i,
   /\b(kill yourself|kys|i will kill you|die bitch|rape)\b/i,
   /\b(nigger|nigga|faggot|retard)\b/i,
   /(https?:\/\/\S+\s*){3,}/i,
 ];
 
+const COMPACT_OBFUSCATED_PATTERNS: RegExp[] = [
+  /(motherfucker|fuck|bitch|asshole|bastard|dickhead|nigger|nigga|faggot|retard)/i,
+];
+
+function normalizeForModeration(text: string): string {
+  return text
+    .toLowerCase()
+    .replace(/[0]/g, "o")
+    .replace(/[1!|]/g, "i")
+    .replace(/[3]/g, "e")
+    .replace(/[4@]/g, "a")
+    .replace(/[5$]/g, "s")
+    .replace(/[7]/g, "t")
+    .replace(/[*._\-]+/g, "")
+    .replace(/([a-z])\1{2,}/g, "$1");
+}
+
 function fallbackModerate(text: string): { allowed: boolean; reason: string | null } {
+  const normalized = normalizeForModeration(text);
   for (const pattern of ABUSIVE_FALLBACK_PATTERNS) {
-    if (pattern.test(text)) {
+    if (pattern.test(text) || pattern.test(normalized)) {
+      return { allowed: false, reason: "Message violates community guidelines." };
+    }
+  }
+  const compact = normalized.replace(/\s+/g, "");
+  for (const pattern of COMPACT_OBFUSCATED_PATTERNS) {
+    if (pattern.test(compact)) {
       return { allowed: false, reason: "Message violates community guidelines." };
     }
   }

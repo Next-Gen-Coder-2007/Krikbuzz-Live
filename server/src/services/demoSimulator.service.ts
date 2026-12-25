@@ -589,7 +589,7 @@ async function runTick(adminUserId: string): Promise<void> {
 }
 
 export async function startDemoSimulator(
-  adminUserId: string,
+  adminUserId?: string,
   intervalMs?: number,
   targetMatchId?: string,
 ) {

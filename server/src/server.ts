@@ -22,7 +22,7 @@ import moderationRoutes, { matchChatRouter } from "./routes/moderation.routes.js
 import settingsRoutes from "./routes/settings.routes.js";
 import simulatorRoutes, { matchSimulateRouter } from "./routes/simulator.routes.js";
 import { attachMatchWebSocket } from "./websocket/matchSocket.js";
-import { stopDemoSimulator } from "./services/demoSimulator.service.js";
+import { startDemoSimulator, stopDemoSimulator } from "./services/demoSimulator.service.js";
 import { getRuntimeSettings } from "./services/settings.service.js";
 import { closeRedisConnections } from "./config/redis.js";
 import { closeBullMQQueues } from "./queues/bullmq.js";
@@ -150,6 +150,14 @@ mongoose
     console.log("Connected to MongoDB");
     await getRuntimeSettings();
     startBullMQWorkers();
+    if (process.env.AUTO_START_DEMO_SIMULATOR?.trim().toLowerCase() === "true") {
+      void startDemoSimulator(undefined).catch((err) => {
+        console.warn(
+          "[Simulator] Auto-start skipped:",
+          err instanceof Error ? err.message : err,
+        );
+      });
+    }
     httpServer.listen(env.port, () => {
       console.log(`Server is running on port ${env.port} (${env.nodeEnv})`);
     });
