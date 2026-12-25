@@ -11,6 +11,7 @@ export const UNKNOWN_MATCH_DATA_ANSWER =
   "I cannot determine that from the available match data.";
 
 export type AskMatchIntent =
+  | "greeting"
   | "top_scorer"
   | "top_bowler"
   | "run_rate"
@@ -21,9 +22,12 @@ export type AskMatchIntent =
   | "unknown";
 
 export function classifyMatchQuestion(question: string): AskMatchIntent {
-  const q = question.toLowerCase();
+  const q = question.toLowerCase().trim();
 
-  if (/(top\s*scorer|highest\s*score|most\s*runs|leading\s*run|best\s*batter|best\s*batsman)/i.test(q)) {
+  if (/^(hi|hello|hey|yo|hii+|sup|good\s*(morning|afternoon|evening)|help|what\s+can\s+you\s+do)[!?.]*$/i.test(q)) {
+    return "greeting";
+  }
+  if (/(top\s*(run\s*)?scorer|highest\s*score|most\s*runs|leading\s*run|best\s*batter|best\s*batsman)/i.test(q)) {
     return "top_scorer";
   }
   if (/(most\s*wickets|top\s*bowler|leading\s*wicket|best\s*bowler|highest\s*wicket)/i.test(q)) {
@@ -54,11 +58,33 @@ export async function askMatchQuestion(matchId: string, question: string) {
   }
 
   const intent = classifyMatchQuestion(question);
+  if (intent === "greeting") {
+    const scorecard = await buildScorecard(matchId).catch(() => null);
+    const activeInn = scorecard?.innings?.[scorecard.innings.length - 1];
+    const scoreText = activeInn
+      ? `Currently it's ${activeInn.totalRuns}/${activeInn.wickets} in ${activeInn.overs} overs.`
+      : "";
+    return {
+      question,
+      intent,
+      answer: `Hey! I'm your live match assistant. ${scoreText} Ask me about the top scorer, most wickets, current run rate, chase target, or the last over!`.replace(/\s+/g, " ").trim(),
+      facts: activeInn
+        ? {
+            innings: activeInn.inningsNumber,
+            score: `${activeInn.totalRuns}/${activeInn.wickets}`,
+            overs: activeInn.overs,
+            runRate: activeInn.runRate,
+          }
+        : null,
+      generatedBy: "fallback" as const,
+    };
+  }
   if (intent === "unknown") {
     return {
       question,
       intent,
-      answer: UNKNOWN_MATCH_DATA_ANSWER,
+      answer:
+        "I can only answer verified stats from this match right now — try asking about the top scorer, most wickets, current run rate, runs needed, wickets fallen, or the last over.",
       facts: null,
       generatedBy: "fallback" as const,
     };

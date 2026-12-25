@@ -17,6 +17,9 @@ const updateSettingsSchema = z.object({
   defaultDemoIntervalMs: z.number().int().min(2000).max(10000).optional(),
   autoAdvanceDemoInnings: z.boolean().optional(),
   geminiCommentaryEnabled: z.boolean().optional(),
+  geminiAskEnabled: z.boolean().optional(),
+  geminiSummaryEnabled: z.boolean().optional(),
+  geminiModerationEnabled: z.boolean().optional(),
   elevenLabsVoiceEnabled: z.boolean().optional(),
   geminiModel: z.string().trim().min(2).max(80).optional(),
   geminiMaxRetries: z.number().int().min(0).max(5).optional(),
@@ -37,6 +40,9 @@ export const getPublicSettings: RequestHandler = async (_req, res) => {
       chatEnabled: settings.chatEnabled,
       maxMessageLength: settings.maxMessageLength,
       geminiCommentaryEnabled: settings.geminiCommentaryEnabled,
+      geminiAskEnabled: settings.geminiAskEnabled,
+      geminiSummaryEnabled: settings.geminiSummaryEnabled,
+      geminiModerationEnabled: settings.geminiModerationEnabled,
       elevenLabsVoiceEnabled: settings.elevenLabsVoiceEnabled,
     });
   } catch (err) {

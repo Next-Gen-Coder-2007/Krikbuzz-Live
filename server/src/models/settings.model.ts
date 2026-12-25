@@ -42,6 +42,18 @@ const appSettingsSchema = new Schema(
       type: Boolean,
       default: true,
     },
+    geminiAskEnabled: {
+      type: Boolean,
+      default: true,
+    },
+    geminiSummaryEnabled: {
+      type: Boolean,
+      default: true,
+    },
+    geminiModerationEnabled: {
+      type: Boolean,
+      default: true,
+    },
     elevenLabsVoiceEnabled: {
       type: Boolean,
       default: true,

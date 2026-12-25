@@ -12,6 +12,9 @@ interface PlatformSettings {
   defaultDemoIntervalMs: number;
   autoAdvanceDemoInnings: boolean;
   geminiCommentaryEnabled: boolean;
+  geminiAskEnabled: boolean;
+  geminiSummaryEnabled: boolean;
+  geminiModerationEnabled: boolean;
   elevenLabsVoiceEnabled: boolean;
   geminiModel: string;
   geminiMaxRetries: number;
@@ -57,6 +60,9 @@ export default function SettingsPage() {
         defaultDemoIntervalMs: Number(settings.defaultDemoIntervalMs),
         autoAdvanceDemoInnings: settings.autoAdvanceDemoInnings,
         geminiCommentaryEnabled: settings.geminiCommentaryEnabled,
+        geminiAskEnabled: settings.geminiAskEnabled,
+        geminiSummaryEnabled: settings.geminiSummaryEnabled,
+        geminiModerationEnabled: settings.geminiModerationEnabled,
         elevenLabsVoiceEnabled: settings.elevenLabsVoiceEnabled,
         geminiModel: settings.geminiModel,
         geminiMaxRetries: Number(settings.geminiMaxRetries),
@@ -214,8 +220,8 @@ export default function SettingsPage() {
             />
           </div>
         </div>
-        <div className="flex flex-wrap gap-6 pt-1">
-          <label className="inline-flex items-center gap-2.5 text-sm font-semibold text-[#1E293B] cursor-pointer">
+        <div className="grid grid-cols-1 gap-3 pt-1 sm:grid-cols-2 lg:grid-cols-3">
+          <label className="inline-flex items-center gap-2.5 rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-3.5 py-2.5 text-sm font-semibold text-[#1E293B] cursor-pointer">
             <input
               type="checkbox"
               checked={settings.geminiCommentaryEnabled}
@@ -224,9 +230,42 @@ export default function SettingsPage() {
               }
               className="h-4 w-4 rounded border-[#CBD5E1] text-[#6D28D9]"
             />
-            Enable Gemini AI service (commentary, Ask the Match, innings summaries & AI moderation)
+            AI Commentary
           </label>
-          <label className="inline-flex items-center gap-2.5 text-sm font-semibold text-[#1E293B] cursor-pointer">
+          <label className="inline-flex items-center gap-2.5 rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-3.5 py-2.5 text-sm font-semibold text-[#1E293B] cursor-pointer">
+            <input
+              type="checkbox"
+              checked={settings.geminiAskEnabled}
+              onChange={(e) =>
+                setSettings({ ...settings, geminiAskEnabled: e.target.checked })
+              }
+              className="h-4 w-4 rounded border-[#CBD5E1] text-[#6D28D9]"
+            />
+            AI Ask the Match
+          </label>
+          <label className="inline-flex items-center gap-2.5 rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-3.5 py-2.5 text-sm font-semibold text-[#1E293B] cursor-pointer">
+            <input
+              type="checkbox"
+              checked={settings.geminiSummaryEnabled}
+              onChange={(e) =>
+                setSettings({ ...settings, geminiSummaryEnabled: e.target.checked })
+              }
+              className="h-4 w-4 rounded border-[#CBD5E1] text-[#6D28D9]"
+            />
+            AI Innings Summary
+          </label>
+          <label className="inline-flex items-center gap-2.5 rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-3.5 py-2.5 text-sm font-semibold text-[#1E293B] cursor-pointer">
+            <input
+              type="checkbox"
+              checked={settings.geminiModerationEnabled}
+              onChange={(e) =>
+                setSettings({ ...settings, geminiModerationEnabled: e.target.checked })
+              }
+              className="h-4 w-4 rounded border-[#CBD5E1] text-[#6D28D9]"
+            />
+            AI Chat Moderation
+          </label>
+          <label className="inline-flex items-center gap-2.5 rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-3.5 py-2.5 text-sm font-semibold text-[#1E293B] cursor-pointer sm:col-span-2 lg:col-span-2">
             <input
               type="checkbox"
               checked={settings.elevenLabsVoiceEnabled}
@@ -235,7 +274,7 @@ export default function SettingsPage() {
               }
               className="h-4 w-4 rounded border-[#CBD5E1] text-[#2563EB]"
             />
-            Enable ElevenLabs voice commentary
+            ElevenLabs HD Voice Commentary
           </label>
         </div>
       </section>

@@ -47,10 +47,24 @@ function getClient(apiKey: string): GoogleGenAI {
   return cachedClient;
 }
 
-export function isGeminiConfigured(): boolean {
+export type GeminiFeature = "commentary" | "ask" | "summary" | "moderation";
+
+export function isGeminiFeatureConfigured(feature: GeminiFeature): boolean {
   const settings = getCachedRuntimeSettings();
-  if (!settings.geminiCommentaryEnabled) return false;
+  const flag =
+    feature === "commentary"
+      ? settings.geminiCommentaryEnabled
+      : feature === "ask"
+        ? settings.geminiAskEnabled
+        : feature === "summary"
+          ? settings.geminiSummaryEnabled
+          : settings.geminiModerationEnabled;
+  if (!flag) return false;
   return Boolean(process.env.GEMINI_API_KEY?.trim());
+}
+
+export function isGeminiConfigured(): boolean {
+  return isGeminiFeatureConfigured("commentary");
 }
 
 export function getGeminiConfig() {
@@ -341,7 +355,7 @@ export async function moderateChatMessageWithGemini(
   text: string,
 ): Promise<{ allowed: boolean; reason: string | null; moderatedBy: "gemini" | "fallback" }> {
   const config = getGeminiConfig();
-  if (!config.apiKey || !isGeminiConfigured()) {
+  if (!config.apiKey || !isGeminiFeatureConfigured("moderation")) {
     return { ...fallbackModerate(text), moderatedBy: "fallback" };
   }
 
@@ -481,7 +495,7 @@ export async function answerWithVerifiedFactsGemini(
   fallbackAnswer: string,
 ): Promise<{ answer: string; generatedBy: "gemini" | "fallback" }> {
   const config = getGeminiConfig();
-  if (!config.apiKey || !isGeminiConfigured()) {
+  if (!config.apiKey || !isGeminiFeatureConfigured("ask")) {
     return { answer: fallbackAnswer, generatedBy: "fallback" };
   }
 
@@ -567,7 +581,7 @@ export async function generateInningsSummaryWithGemini(
   generatedBy: "gemini" | "fallback";
 }> {
   const config = getGeminiConfig();
-  if (!config.apiKey || !isGeminiConfigured()) {
+  if (!config.apiKey || !isGeminiFeatureConfigured("summary")) {
     return { ...fallback, generatedBy: "fallback" };
   }
 

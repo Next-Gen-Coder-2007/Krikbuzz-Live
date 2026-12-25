@@ -86,7 +86,8 @@ export default function Dashboard() {
   const [scorecardModalOpen, setScorecardModalOpen] = useState(false);
   const [summaryModalOpen, setSummaryModalOpen] = useState(false);
   const [elevenLabsVoiceEnabled, setElevenLabsVoiceEnabled] = useState(true);
-  const [geminiAiEnabled, setGeminiAiEnabled] = useState(true);
+  const [geminiAskEnabled, setGeminiAskEnabled] = useState(true);
+  const [geminiSummaryEnabled, setGeminiSummaryEnabled] = useState(true);
   const [isOffline, setIsOffline] = useState(
     () => typeof navigator !== "undefined" && !navigator.onLine,
   );
@@ -166,13 +167,17 @@ export default function Dashboard() {
     let active = true;
     const loadPublicSettings = () => {
       api
-        .get<{ elevenLabsVoiceEnabled?: boolean; geminiCommentaryEnabled?: boolean }>("/settings/public")
+        .get<{
+          elevenLabsVoiceEnabled?: boolean;
+          geminiAskEnabled?: boolean;
+          geminiSummaryEnabled?: boolean;
+        }>("/settings/public")
         .then(({ data }) => {
           if (!active) return;
           const voiceOn = data.elevenLabsVoiceEnabled !== false;
-          const aiOn = data.geminiCommentaryEnabled !== false;
           setElevenLabsVoiceEnabled(voiceOn);
-          setGeminiAiEnabled(aiOn);
+          setGeminiAskEnabled(data.geminiAskEnabled !== false);
+          setGeminiSummaryEnabled(data.geminiSummaryEnabled !== false);
           if (!voiceOn) {
             voiceRef.current.disable();
           }
@@ -912,18 +917,39 @@ export default function Dashboard() {
                     : "flex min-w-0 flex-1 flex-col space-y-4"
                 }
               >
-                <div className="flex items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center justify-between gap-2.5">
                   <button
                     type="button"
                     onClick={() => navigate("/dashboard")}
-                    className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[#E2E8F0] bg-white px-3 text-xs font-bold text-[#334155] hover:border-[#2563EB] hover:text-[#1D4ED8] cursor-pointer"
+                    className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg border border-[#E2E8F0] bg-white px-3 text-xs font-bold text-[#334155] hover:border-[#2563EB] hover:text-[#1D4ED8] cursor-pointer"
                   >
                     <ArrowLeft className="h-3.5 w-3.5" strokeWidth={2.25} />
                     All Matches
                   </button>
 
                   {centreTab !== "commentary" && (
-                    <span className="text-[11px] font-bold uppercase tracking-wider text-[#64748B]">
+                    <div className="min-w-0 flex-1">
+                      <FanMatchHero
+                        match={selectedMatch}
+                        inningsList={inningsList}
+                        currentInnings={currentInnings}
+                        matchResult={matchResult}
+                        latestBall={
+                          filteredRecentBalls.length > 0
+                            ? filteredRecentBalls.reduce((max, b) =>
+                                b.sequence > max.sequence ? b : max,
+                              )
+                            : null
+                        }
+                        onSelectInnings={setSelectedInningsNumber}
+                        compact
+                        onExpand={() => setCentreTab("commentary")}
+                      />
+                    </div>
+                  )}
+
+                  {centreTab !== "commentary" && (
+                    <span className="hidden shrink-0 text-[11px] font-bold uppercase tracking-wider text-[#64748B] sm:inline">
                       {centreTab === "predictions"
                         ? "Predictions & Leaderboard"
                         : centreTab === "chat"
@@ -950,22 +976,23 @@ export default function Dashboard() {
                   </div>
                 )}
 
-                <FanMatchHero
-                  match={selectedMatch}
-                  inningsList={inningsList}
-                  currentInnings={currentInnings}
-                  matchResult={matchResult}
-                  latestBall={
-                    filteredRecentBalls.length > 0
-                      ? filteredRecentBalls.reduce((max, b) =>
-                          b.sequence > max.sequence ? b : max,
-                        )
-                      : null
-                  }
-                  onSelectInnings={setSelectedInningsNumber}
-                  compact={centreTab !== "commentary"}
-                  onExpand={() => setCentreTab("commentary")}
-                />
+                {centreTab === "commentary" && (
+                  <FanMatchHero
+                    match={selectedMatch}
+                    inningsList={inningsList}
+                    currentInnings={currentInnings}
+                    matchResult={matchResult}
+                    latestBall={
+                      filteredRecentBalls.length > 0
+                        ? filteredRecentBalls.reduce((max, b) =>
+                            b.sequence > max.sequence ? b : max,
+                          )
+                        : null
+                    }
+                    onSelectInnings={setSelectedInningsNumber}
+                    onExpand={() => setCentreTab("commentary")}
+                  />
+                )}
 
                 {loadingMatchState ? (
                   <div className="flex justify-center rounded-2xl border border-[#E2E8F0] bg-white py-16">
@@ -996,13 +1023,13 @@ export default function Dashboard() {
                   </div>
                 ) : centreTab === "ask" ? (
                   <div className="flex min-h-0 flex-1 flex-col">
-                    {geminiAiEnabled ? (
+                    {geminiAskEnabled ? (
                       <AskMatchPanel matchId={selectedMatch.id} />
                     ) : (
                       <div className="flex flex-1 items-center justify-center rounded-2xl border border-[#E2E8F0] bg-[#F8FAFC] p-8 text-center">
                         <div>
                           <p className="text-sm font-extrabold text-[#111827]">
-                            AI Service Disabled
+                            Ask the Match AI Disabled
                           </p>
                           <p className="mt-1 text-xs font-medium text-[#64748B]">
                             Ask the Match AI is currently turned off by an administrator.
@@ -1013,7 +1040,7 @@ export default function Dashboard() {
                   </div>
                 ) : (
                   <FanLiveMatchPage
-                    aiEnabled={geminiAiEnabled}
+                    aiEnabled={geminiSummaryEnabled}
                     match={selectedMatch}
                     currentInnings={currentInnings}
                     scorecardInnings={currentScorecardInnings}

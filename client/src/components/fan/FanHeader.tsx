@@ -55,8 +55,13 @@ export default function FanHeader({
           <Menu className="h-5 w-5" />
         </button>
 
-        <span className="hidden text-base font-extrabold tracking-tight text-[#111827] sm:inline-flex sm:text-lg items-center gap-1.5">
-          {liveCount > 0 ? `${liveCount} Match${liveCount === 1 ? "" : "es"} Live` : "Fan Centre"}
+        <span className="hidden items-center gap-2 text-base font-extrabold tracking-tight text-[#111827] sm:inline-flex sm:text-lg">
+          <span>Fan Centre</span>
+          {liveCount > 0 && (
+            <span className="rounded-full bg-[#FEE2E2] px-2 py-0.5 text-[10px] font-extrabold uppercase tracking-wider text-[#B91C1C] tabular-nums">
+              {liveCount} live
+            </span>
+          )}
         </span>
       </div>
 
