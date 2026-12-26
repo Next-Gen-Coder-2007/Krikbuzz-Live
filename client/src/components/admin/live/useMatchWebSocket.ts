@@ -53,7 +53,7 @@ interface UseMatchWebSocketOptions {
 function getWsBaseUrl(): string {
   const apiUrl = import.meta.env.VITE_API_URL || "http://localhost:5000/api";
   try {
-    const parsed = new URL(apiUrl);
+    const parsed = new URL(apiUrl, window.location.origin);
     const protocol = parsed.protocol === "https:" ? "wss:" : "ws:";
     return `${protocol}//${parsed.host}/ws`;
   } catch {
