@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { ArrowLeft, Radio, WifiOff } from "lucide-react";
 import { api, getApiErrorMessage } from "../api/client.ts";
+import { clearClientTokenCookie } from "../utils/authCookie.ts";
 import {
   loadOfflineScorecard,
   saveOfflineScorecard,
@@ -711,6 +712,7 @@ export default function Dashboard() {
     setLoggingOut(true);
     try {
       await api.post("/auth/logout");
+      clearClientTokenCookie();
       showSuccess("Logged out successfully.");
       navigate("/login", { replace: true });
     } catch (err) {

@@ -4,6 +4,7 @@ import { motion } from "framer-motion";
 import { Eye, EyeOff, ArrowLeft } from "lucide-react";
 import { useMessage } from "../context/MessageContext.tsx";
 import { api, getApiErrorMessage } from "../api/client.ts";
+import { setClientTokenCookie } from "../utils/authCookie.ts";
 
 export default function Register() {
   const [name, setName] = useState("");
@@ -36,11 +37,12 @@ export default function Register() {
     }
     setLoading(true);
     try {
-      const { data } = await api.post<{ user: { name: string } }>("/auth/signup", {
+      const { data } = await api.post<{ token: string; user: { name: string } }>("/auth/signup", {
         name: name.trim(),
         email: email.trim(),
         password,
       });
+      setClientTokenCookie(data.token);
       showSuccess(`Account created! Welcome, ${data.user.name}.`);
       navigate("/dashboard");
     } catch (err) {

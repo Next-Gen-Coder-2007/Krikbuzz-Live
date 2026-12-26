@@ -4,6 +4,7 @@ import { motion } from "framer-motion";
 import { Eye, EyeOff, ArrowLeft, ShieldCheck, User as UserIcon } from "lucide-react";
 import { useMessage } from "../context/MessageContext.tsx";
 import { api, getApiErrorMessage } from "../api/client.ts";
+import { setClientTokenCookie } from "../utils/authCookie.ts";
 
 export default function Login() {
   const [email, setEmail] = useState("");
@@ -26,10 +27,11 @@ export default function Login() {
     }
     setLoading(true);
     try {
-      const { data } = await api.post<{ user: { name: string } }>("/auth/login", {
+      const { data } = await api.post<{ token: string; user: { name: string } }>("/auth/login", {
         email: email.trim(),
         password,
       });
+      setClientTokenCookie(data.token);
       showSuccess(`Welcome back, ${data.user.name}!`);
       navigate("/dashboard");
     } catch (err) {
@@ -43,10 +45,11 @@ export default function Login() {
     if (demoLoadingRole) return;
     setDemoLoadingRole(role);
     try {
-      const { data } = await api.post<{ user: { name: string; role: "fan" | "admin" } }>(
-        "/auth/demo",
-        { role },
-      );
+      const { data } = await api.post<{
+        token: string;
+        user: { name: string; role: "fan" | "admin" };
+      }>("/auth/demo", { role });
+      setClientTokenCookie(data.token);
       showSuccess(`Signed in as ${data.user.name}!`);
       navigate(data.user.role === "admin" ? "/admin" : "/dashboard");
     } catch (err) {

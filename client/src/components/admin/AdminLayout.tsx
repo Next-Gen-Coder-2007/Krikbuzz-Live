@@ -3,6 +3,7 @@ import { useLocation, useNavigate } from "react-router-dom";
 import axios from "axios";
 import { Menu, ShieldCheck } from "lucide-react";
 import { api, getApiErrorMessage } from "../../api/client.ts";
+import { clearClientTokenCookie } from "../../utils/authCookie.ts";
 import { useMessage } from "../../context/MessageContext.tsx";
 import Loader from "../Loader.tsx";
 import AdminSidebar from "./AdminSidebar.tsx";
@@ -72,6 +73,7 @@ export default function AdminLayout({ children }: AdminLayoutProps) {
     setLoggingOut(true);
     try {
       await api.post("/auth/logout");
+      clearClientTokenCookie();
       showSuccess("Logged out successfully.");
       navigate("/login", { replace: true });
     } catch (err) {

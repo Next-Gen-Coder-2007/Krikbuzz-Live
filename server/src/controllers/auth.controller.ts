@@ -5,9 +5,7 @@ import { z } from "zod";
 import { User, type IUser } from "../models/user.model.js";
 import {
   AUTH_COOKIE_NAME,
-  clearAuthCookie,
   revokeAuthToken,
-  setAuthCookie,
   signAccessToken,
 } from "../middleware/auth.middleware.js";
 import { getRuntimeSettings } from "../services/settings.service.js";
@@ -72,7 +70,6 @@ export const signup: RequestHandler = async (req, res) => {
     });
 
     const token = signAccessToken(user._id.toString(), user.role);
-    setAuthCookie(res, token);
     res.status(201).json({
       token,
       user: formatUser(user),
@@ -112,7 +109,6 @@ export const login: RequestHandler = async (req, res) => {
     }
 
     const token = signAccessToken(user._id.toString(), user.role);
-    setAuthCookie(res, token);
     res.status(200).json({
       token,
       user: formatUser(user),
@@ -155,7 +151,6 @@ export const logout: RequestHandler = async (req, res) => {
   if (token) {
     await revokeAuthToken(token);
   }
-  clearAuthCookie(res);
   res.status(200).json({ message: "Logged out successfully." });
 };
 
@@ -190,7 +185,6 @@ export const demoLogin: RequestHandler = async (req, res) => {
     }
 
     const token = signAccessToken(user._id.toString(), user.role);
-    setAuthCookie(res, token);
     res.status(200).json({
       token,
       user: formatUser(user),
