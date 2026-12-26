@@ -12,8 +12,6 @@ export default function Login() {
   const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
   const [demoLoadingRole, setDemoLoadingRole] = useState<"fan" | "admin" | null>(null);
-  const [showAdminKeyPrompt, setShowAdminKeyPrompt] = useState(false);
-  const [adminDemoKey, setAdminDemoKey] = useState("");
   const navigate = useNavigate();
   const { showError, showSuccess, showInfo } = useMessage();
 
@@ -43,22 +41,21 @@ export default function Login() {
     }
   };
 
-  const handleDemoLogin = async (role: "fan" | "admin", adminKey?: string) => {
+  const handleDemoLogin = async (role: "fan" | "admin") => {
     if (demoLoadingRole) return;
-    if (role === "admin" && !showAdminKeyPrompt) {
-      setShowAdminKeyPrompt(true);
-      return;
-    }
     setDemoLoadingRole(role);
     try {
       const { data } = await api.post<{
         token: string;
+        readOnly?: boolean;
         user: { name: string; role: "fan" | "admin" };
-      }>("/auth/demo", role === "admin" ? { role, adminKey: adminKey?.trim() || undefined } : { role });
+      }>("/auth/demo", { role });
       setClientTokenCookie(data.token);
-      setShowAdminKeyPrompt(false);
-      setAdminDemoKey("");
-      showSuccess(`Signed in as ${data.user.name}!`);
+      if (data.readOnly) {
+        showInfo("Viewing Admin Console in read-only demo mode (changes are disabled).");
+      } else {
+        showSuccess(`Signed in as ${data.user.name}!`);
+      }
       navigate(data.user.role === "admin" ? "/admin" : "/dashboard");
     } catch (err) {
       showError(getApiErrorMessage(err, "Failed to sign in to demo account."));
@@ -186,34 +183,9 @@ export default function Login() {
                   className="min-h-11 w-full rounded-xl border border-[#111827] bg-[#111827] px-3 py-2.5 text-sm font-bold text-white inline-flex items-center justify-center gap-2 hover:bg-[#1F2937] transition-colors disabled:opacity-60 cursor-pointer"
                 >
                   <ShieldCheck className="h-4 w-4" strokeWidth={2.25} />
-                  {demoLoadingRole === "admin" ? "Signing in..." : "Admin Demo"}
+                  {demoLoadingRole === "admin" ? "Opening..." : "Admin Demo (View)"}
                 </button>
               </div>
-              {showAdminKeyPrompt && (
-                <div className="rounded-xl border border-[#E5E7EB] bg-[#F9FAFB] p-3 space-y-2">
-                  <label htmlFor="admin-demo-key" className="block text-[11px] font-bold uppercase tracking-wider text-[#374151]">
-                    Evaluator Admin Access Key
-                  </label>
-                  <div className="flex gap-2">
-                    <input
-                      id="admin-demo-key"
-                      type="password"
-                      value={adminDemoKey}
-                      onChange={(e) => setAdminDemoKey(e.target.value)}
-                      placeholder="Enter access key"
-                      className="min-h-9 flex-1 rounded-lg border border-[#D1D5DB] bg-white px-3 text-xs text-[#111827] outline-none focus:border-[#111827]"
-                    />
-                    <button
-                      type="button"
-                      disabled={demoLoadingRole !== null}
-                      onClick={() => void handleDemoLogin("admin", adminDemoKey)}
-                      className="min-h-9 rounded-lg bg-[#111827] px-3 text-xs font-bold text-white hover:bg-[#1F2937] disabled:opacity-60 cursor-pointer"
-                    >
-                      Continue
-                    </button>
-                  </div>
-                </div>
-              )}
             </div>
             <div className="my-4 flex items-center gap-3">
               <span className="h-px flex-1 bg-[#E5E7EB]" />

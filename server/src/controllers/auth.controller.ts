@@ -181,22 +181,32 @@ export const demoLogin: RequestHandler = async (req, res) => {
   }
 
   const { role, adminKey } = parsed.data;
-  if (role === "admin") {
-    const headerKey =
-      typeof req.headers["x-demo-admin-key"] === "string"
-        ? req.headers["x-demo-admin-key"].trim()
-        : undefined;
-    if (!isDemoAdminAuthorized(adminKey?.trim() || headerKey)) {
-      res.status(403).json({
-        error:
-          "Public admin demo access is disabled. Provide a valid admin access key or sign in with POST /api/auth/login.",
-      });
-      return;
-    }
+  const headerKey =
+    typeof req.headers["x-demo-admin-key"] === "string"
+      ? req.headers["x-demo-admin-key"].trim()
+      : undefined;
+  const providedKey = adminKey?.trim() || headerKey;
+  const hasFullAdminAccess = role === "admin" && isDemoAdminAuthorized(providedKey);
+  const isReadOnlyAdminPreview = role === "admin" && !hasFullAdminAccess;
+
+  // If a user explicitly supplied a wrong key, reject with 403
+  if (role === "admin" && providedKey && !hasFullAdminAccess) {
+    res.status(403).json({ error: "Invalid admin access key." });
+    return;
   }
 
-  const demoEmail = role === "admin" ? "demo.admin@krikbuzz.live" : "demo.fan@krikbuzz.live";
-  const demoName = role === "admin" ? "Demo Admin" : "Demo Fan";
+  const demoEmail =
+    role === "fan"
+      ? "demo.fan@krikbuzz.live"
+      : isReadOnlyAdminPreview
+        ? "demo.admin.preview@krikbuzz.live"
+        : "demo.admin@krikbuzz.live";
+  const demoName =
+    role === "fan"
+      ? "Demo Fan"
+      : isReadOnlyAdminPreview
+        ? "Demo Admin (Read-Only)"
+        : "Demo Admin";
 
   try {
     let user = await User.findOne({ email: demoEmail });
@@ -213,9 +223,12 @@ export const demoLogin: RequestHandler = async (req, res) => {
       await user.save();
     }
 
-    const token = signAccessToken(user._id.toString(), user.role);
+    const token = signAccessToken(user._id.toString(), user.role, {
+      readOnly: isReadOnlyAdminPreview,
+    });
     res.status(200).json({
       token,
+      readOnly: isReadOnlyAdminPreview,
       user: formatUser(user),
     });
   } catch (err) {

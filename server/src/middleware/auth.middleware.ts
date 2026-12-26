@@ -36,6 +36,7 @@ const COOKIE_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 export interface AuthPayload extends JwtPayload {
   sub: string;
   role: "fan" | "admin";
+  readOnly?: boolean;
 }
 
 function getJwtSecret(): string {
@@ -66,11 +67,22 @@ export function clearAuthCookie(res: Response): void {
   res.clearCookie(AUTH_COOKIE_NAME, getCookieOptions());
 }
 
-export function signAccessToken(userId: string, role: "fan" | "admin"): string {
+export function signAccessToken(
+  userId: string,
+  role: "fan" | "admin",
+  options?: { readOnly?: boolean },
+): string {
   const expiresIn = (process.env.JWT_EXPIRES_IN || "7d") as NonNullable<
     jwt.SignOptions["expiresIn"]
   >;
-  return jwt.sign({ sub: userId, role }, getJwtSecret(), { expiresIn });
+  const payload: { sub: string; role: "fan" | "admin"; readOnly?: boolean } = {
+    sub: userId,
+    role,
+  };
+  if (options?.readOnly) {
+    payload.readOnly = true;
+  }
+  return jwt.sign(payload, getJwtSecret(), { expiresIn });
 }
 
 export const requireAuth: RequestHandler = async (req, res, next) => {
@@ -126,6 +138,7 @@ export const requireAuth: RequestHandler = async (req, res, next) => {
     res.locals.user = {
       id: decoded.sub,
       role: decoded.role,
+      readOnly: decoded.readOnly === true,
     };
     next();
   } catch {
@@ -133,8 +146,10 @@ export const requireAuth: RequestHandler = async (req, res, next) => {
   }
 };
 
-export const requireAdmin: RequestHandler = async (_req, res, next) => {
-  const user = res.locals.user as { id: string; role: "fan" | "admin" } | undefined;
+export const requireAdmin: RequestHandler = async (req, res, next) => {
+  const user = res.locals.user as
+    | { id: string; role: "fan" | "admin"; readOnly?: boolean }
+    | undefined;
   if (!user) {
     res.status(401).json({ error: "Authentication required." });
     return;
@@ -150,7 +165,15 @@ export const requireAdmin: RequestHandler = async (_req, res, next) => {
       res.status(403).json({ error: "Admin access required." });
       return;
     }
-    res.locals.user = { id: user.id, role: dbUser.role };
+    const method = req.method.toUpperCase();
+    if (user.readOnly && method !== "GET" && method !== "HEAD" && method !== "OPTIONS") {
+      res.status(403).json({
+        error:
+          "Read-only demo admin preview. Write actions require an admin login or access key.",
+      });
+      return;
+    }
+    res.locals.user = { id: user.id, role: dbUser.role, readOnly: user.readOnly === true };
     next();
   } catch (err) {
     console.error("Admin check error:", err);
