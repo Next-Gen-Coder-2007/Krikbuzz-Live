@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { resolveMediaUrl } from "../../../utils/mediaUrl.ts";
 
 interface TeamLogoProps {
   name: string;
@@ -27,7 +28,7 @@ export default function TeamLogo({
     setImgError(false);
   }, [logoUrl]);
 
-  const trimmedUrl = logoUrl?.trim();
+  const trimmedUrl = resolveMediaUrl(logoUrl);
   const label = (shortName.trim() || name.trim().slice(0, 3)).toUpperCase().slice(0, 4);
 
   if (trimmedUrl && !imgError) {

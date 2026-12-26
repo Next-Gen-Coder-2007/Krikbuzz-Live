@@ -163,35 +163,30 @@ export default function Dashboard() {
 
   activeMatchIdRef.current = selectedMatchId;
 
-  // Respect admin ElevenLabs voice toggle from public settings
+  // Load admin runtime toggles once on mount; live changes arrive via WebSocket SETTINGS_UPDATED
   useEffect(() => {
     let active = true;
-    const loadPublicSettings = () => {
-      api
-        .get<{
-          elevenLabsVoiceEnabled?: boolean;
-          geminiAskEnabled?: boolean;
-          geminiSummaryEnabled?: boolean;
-        }>("/settings/public")
-        .then(({ data }) => {
-          if (!active) return;
-          const voiceOn = data.elevenLabsVoiceEnabled !== false;
-          setElevenLabsVoiceEnabled(voiceOn);
-          setGeminiAskEnabled(data.geminiAskEnabled !== false);
-          setGeminiSummaryEnabled(data.geminiSummaryEnabled !== false);
-          if (!voiceOn) {
-            voiceRef.current.disable();
-          }
-        })
-        .catch(() => {
-          // Keep current state if public settings temporarily unreachable
-        });
-    };
-    loadPublicSettings();
-    const timer = window.setInterval(loadPublicSettings, 15_000);
+    api
+      .get<{
+        elevenLabsVoiceEnabled?: boolean;
+        geminiAskEnabled?: boolean;
+        geminiSummaryEnabled?: boolean;
+      }>("/settings/public")
+      .then(({ data }) => {
+        if (!active) return;
+        const voiceOn = data.elevenLabsVoiceEnabled !== false;
+        setElevenLabsVoiceEnabled(voiceOn);
+        setGeminiAskEnabled(data.geminiAskEnabled !== false);
+        setGeminiSummaryEnabled(data.geminiSummaryEnabled !== false);
+        if (!voiceOn) {
+          voiceRef.current.disable();
+        }
+      })
+      .catch(() => {
+        // Keep current state if public settings temporarily unreachable
+      });
     return () => {
       active = false;
-      window.clearInterval(timer);
     };
   }, []);
 
@@ -599,6 +594,15 @@ export default function Dashboard() {
     onMatchCompleted: handleWsMatchCompleted,
     onPredictionsUpdated: () => setPredictionsRefreshTick((n) => n + 1),
     onChatMessage: handleChatAccepted,
+    onSettingsUpdated: (settings) => {
+      const voiceOn = settings.elevenLabsVoiceEnabled !== false;
+      setElevenLabsVoiceEnabled(voiceOn);
+      setGeminiAskEnabled(settings.geminiAskEnabled !== false);
+      setGeminiSummaryEnabled(settings.geminiSummaryEnabled !== false);
+      if (!voiceOn) {
+        voiceRef.current.disable();
+      }
+    },
     onSnapshot: (innings) => {
       if (innings.length > 0) setInningsList(innings);
     },

@@ -79,8 +79,7 @@ export const uploadImage: RequestHandler = async (req, res) => {
     });
 
     const id = uploadStream.id.toString();
-    const host = req.get("host");
-    const url = `${req.protocol}://${host}/api/uploads/${id}`;
+    const url = `/api/uploads/${id}`;
 
     res.status(201).json({
       id,

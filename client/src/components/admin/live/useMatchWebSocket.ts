@@ -35,6 +35,16 @@ export interface CommentaryAudioReadyPayload {
   createdAt: string;
 }
 
+export interface PublicSettingsPayload {
+  elevenLabsVoiceEnabled?: boolean;
+  geminiCommentaryEnabled?: boolean;
+  geminiAskEnabled?: boolean;
+  geminiSummaryEnabled?: boolean;
+  geminiModerationEnabled?: boolean;
+  chatEnabled?: boolean;
+  maintenanceMode?: boolean;
+}
+
 interface UseMatchWebSocketOptions {
   matchId: string | null;
   ready?: boolean;
@@ -45,6 +55,7 @@ interface UseMatchWebSocketOptions {
   onMatchCompleted?: (result: MatchResult) => void;
   onPredictionsUpdated?: () => void;
   onChatMessage?: (message: ChatMessageItem) => void;
+  onSettingsUpdated?: (settings: PublicSettingsPayload) => void;
   onSnapshot?: (innings: LiveInnings[], lastSequence: number, cycleId?: string) => void;
   onReset?: (cycleId: string) => void;
   onResyncRequired?: (latestSequence: number) => void | Promise<void>;
@@ -79,6 +90,7 @@ export function useMatchWebSocket({
   onMatchCompleted,
   onPredictionsUpdated,
   onChatMessage,
+  onSettingsUpdated,
   onSnapshot,
   onReset,
   onResyncRequired,
@@ -105,6 +117,7 @@ export function useMatchWebSocket({
     onMatchCompleted,
     onPredictionsUpdated,
     onChatMessage,
+    onSettingsUpdated,
     onSnapshot,
     onReset,
     onResyncRequired,
@@ -118,6 +131,7 @@ export function useMatchWebSocket({
     onMatchCompleted,
     onPredictionsUpdated,
     onChatMessage,
+    onSettingsUpdated,
     onSnapshot,
     onReset,
     onResyncRequired,
@@ -312,6 +326,7 @@ export function useMatchWebSocket({
             audio?: CommentaryAudioReadyPayload;
             result?: MatchResult;
             message?: ChatMessageItem;
+            settings?: PublicSettingsPayload;
           };
 
           if (data.matchId && data.matchId !== subscribedMatchId) return;
@@ -432,6 +447,8 @@ export function useMatchWebSocket({
             callbacksRef.current.onPredictionsUpdated?.();
           } else if (data.type === "chat_message" && data.message) {
             callbacksRef.current.onChatMessage?.(data.message);
+          } else if (data.type === "SETTINGS_UPDATED" && data.settings) {
+            callbacksRef.current.onSettingsUpdated?.(data.settings);
           }
         } catch {
           // Ignore malformed payloads

@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { resolveMediaUrl } from "../../../utils/mediaUrl.ts";
 
 interface PlayerAvatarProps {
   name: string;
@@ -30,7 +31,7 @@ export default function PlayerAvatar({
     setImgError(false);
   }, [imageUrl]);
 
-  const trimmed = imageUrl?.trim();
+  const trimmed = resolveMediaUrl(imageUrl);
 
   if (trimmed && !imgError) {
     return (

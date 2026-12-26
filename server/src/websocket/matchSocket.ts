@@ -879,3 +879,23 @@ export function attachMatchWebSocket(
 
   return wss;
 }
+
+export function broadcastSettingsUpdated(settings: {
+  elevenLabsVoiceEnabled: boolean;
+  geminiCommentaryEnabled: boolean;
+  geminiAskEnabled: boolean;
+  geminiSummaryEnabled: boolean;
+  geminiModerationEnabled: boolean;
+  chatEnabled: boolean;
+  maintenanceMode: boolean;
+}): void {
+  const payload = {
+    type: "SETTINGS_UPDATED",
+    settings,
+  };
+  for (const room of rooms.values()) {
+    for (const client of room) {
+      safeSend(client.ws, payload);
+    }
+  }
+}

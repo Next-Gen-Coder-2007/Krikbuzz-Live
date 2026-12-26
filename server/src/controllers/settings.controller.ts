@@ -8,6 +8,7 @@ import {
   getRuntimeSettings,
   setCachedRuntimeSettings,
 } from "../services/settings.service.js";
+import { broadcastSettingsUpdated } from "../websocket/matchSocket.js";
 
 const updateSettingsSchema = z.object({
   platformName: z.string().trim().min(2).max(80).optional(),
@@ -102,6 +103,15 @@ export const updateSettings: RequestHandler = async (req, res) => {
     );
     setCachedRuntimeSettings(formatted);
     publishSettingsInvalidation();
+    broadcastSettingsUpdated({
+      elevenLabsVoiceEnabled: formatted.elevenLabsVoiceEnabled,
+      geminiCommentaryEnabled: formatted.geminiCommentaryEnabled,
+      geminiAskEnabled: formatted.geminiAskEnabled,
+      geminiSummaryEnabled: formatted.geminiSummaryEnabled,
+      geminiModerationEnabled: formatted.geminiModerationEnabled,
+      chatEnabled: formatted.chatEnabled,
+      maintenanceMode: formatted.maintenanceMode,
+    });
 
     res.status(200).json({
       settings: formatted,
