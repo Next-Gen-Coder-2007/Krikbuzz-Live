@@ -64,6 +64,7 @@ try {
     duplicates: 0,
     outOfOrder: 0,
     seenLive: new Map(), // seq -> arrival perf.now()
+    serverToClientMs: new Map(), // seq -> Date.now() - emittedAtMs
   }));
   const sockets = [];
   const connectStart = Date.now();
@@ -88,6 +89,9 @@ try {
                 if (st.lastSeq > 0 && m.seq < st.lastSeq) st.outOfOrder += 1;
                 st.lastSeq = Math.max(st.lastSeq, m.seq);
                 st.seenLive.set(m.seq, performance.now());
+                if (typeof m.emittedAtMs === "number") {
+                  st.serverToClientMs.set(m.seq, Math.max(0, Date.now() - m.emittedAtMs));
+                }
               }
             }
           });
@@ -122,22 +126,39 @@ try {
   assert.ok(trackedSeqs.length >= TARGET_LIVE_BALLS, `Expected ${TARGET_LIVE_BALLS} full 50-client live balls`);
 
   const allSpreads = [];
+  const allServerToClient = [];
   const perBall = trackedSeqs.map((seq) => {
     const times = states.map((st) => st.seenLive.get(seq)).sort((a, b) => a - b);
     const first = times[0];
     const spreads = times.map((t) => t - first);
+    const e2e = states
+      .map((st) => st.serverToClientMs.get(seq))
+      .filter((v) => typeof v === "number")
+      .sort((a, b) => a - b);
     allSpreads.push(...spreads);
+    allServerToClient.push(...e2e);
     return {
       seq,
       delivered: times.length,
       expected: CLIENTS,
-      p50Ms: pct(spreads, 0.5),
-      p95Ms: pct(spreads, 0.95),
-      p99Ms: pct(spreads, 0.99),
-      maxMs: pct(spreads, 1),
+      fanOutSpreadMs: {
+        p50: pct(spreads, 0.5),
+        p95: pct(spreads, 0.95),
+        p99: pct(spreads, 0.99),
+        max: pct(spreads, 1),
+      },
+      serverToClientLatencyMs: e2e.length
+        ? {
+            p50: pct(e2e, 0.5),
+            p95: pct(e2e, 0.95),
+            p99: pct(e2e, 0.99),
+            max: pct(e2e, 1),
+          }
+        : null,
     };
   });
   allSpreads.sort((a, b) => a - b);
+  allServerToClient.sort((a, b) => a - b);
 
   const totalDuplicates = states.reduce((s, c) => s + c.duplicates, 0);
   const totalOutOfOrder = states.reduce((s, c) => s + c.outOfOrder, 0);
@@ -241,12 +262,20 @@ try {
       snapshotsReceived: states.filter((s) => s.snapshotOk).length,
       snapshotElapsedMs,
       trackedLiveBalls: perBall,
-      aggregateFanoutLatencyMs: {
+      aggregateFanOutSpreadMs: {
         p50: pct(allSpreads, 0.5),
         p95: pct(allSpreads, 0.95),
         p99: pct(allSpreads, 0.99),
         max: pct(allSpreads, 1),
       },
+      aggregateServerToClientLatencyMs: allServerToClient.length
+        ? {
+            p50: pct(allServerToClient, 0.5),
+            p95: pct(allServerToClient, 0.95),
+            p99: pct(allServerToClient, 0.99),
+            max: pct(allServerToClient, 1),
+          }
+        : null,
       totalDuplicates,
       totalOutOfOrder,
     },

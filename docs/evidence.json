@@ -1,5 +1,5 @@
 {
-  "recordedAt": "2026-12-26T06:02:21.951Z",
+  "recordedAt": "2026-12-26T11:58:25.019Z",
   "nodeVersion": "v22.23.2",
   "status": "PASS",
   "serverReadiness": {
@@ -10,39 +10,61 @@
   "ws50Simultaneous": {
     "clients": 50,
     "snapshotsReceived": 50,
-    "snapshotElapsedMs": 6416,
+    "snapshotElapsedMs": 8852,
     "trackedLiveBalls": [
       {
-        "seq": 139,
+        "seq": 234,
         "delivered": 50,
         "expected": 50,
-        "p50Ms": 0.53,
-        "p95Ms": 0.92,
-        "p99Ms": 703.38,
-        "maxMs": 703.38
+        "fanOutSpreadMs": {
+          "p50": 0.79,
+          "p95": 2,
+          "p99": 2.1,
+          "max": 2.1
+        },
+        "serverToClientLatencyMs": {
+          "p50": 1,
+          "p95": 2,
+          "p99": 2,
+          "max": 2
+        }
       },
       {
-        "seq": 140,
+        "seq": 235,
         "delivered": 50,
         "expected": 50,
-        "p50Ms": 0.57,
-        "p95Ms": 0.99,
-        "p99Ms": 1.02,
-        "maxMs": 1.02
+        "fanOutSpreadMs": {
+          "p50": 0.94,
+          "p95": 1.37,
+          "p99": 1.41,
+          "max": 1.41
+        },
+        "serverToClientLatencyMs": {
+          "p50": 1,
+          "p95": 1,
+          "p99": 1,
+          "max": 1
+        }
       }
     ],
-    "aggregateFanoutLatencyMs": {
-      "p50": 0.54,
-      "p95": 0.99,
-      "p99": 703.38,
-      "max": 703.38
+    "aggregateFanOutSpreadMs": {
+      "p50": 0.82,
+      "p95": 1.9,
+      "p99": 2.1,
+      "max": 2.1
+    },
+    "aggregateServerToClientLatencyMs": {
+      "p50": 1,
+      "p95": 2,
+      "p99": 2,
+      "max": 2
     },
     "totalDuplicates": 0,
     "totalOutOfOrder": 0
   },
   "midMatchReconnectReplay": {
-    "since": 138,
-    "snapSeq": 140,
+    "since": 233,
+    "snapSeq": 235,
     "replayedCount": 2,
     "contiguous": true,
     "duplicates": 0

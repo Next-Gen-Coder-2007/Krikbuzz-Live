@@ -58,12 +58,29 @@ async function waitReady(port, timeoutMs = 15_000) {
   throw new Error(`Instance on port ${port} did not become ready within ${timeoutMs}ms`);
 }
 
+async function waitForDemoMatch(port, timeoutMs = 25_000) {
+  const start = Date.now();
+  while (Date.now() - start < timeoutMs) {
+    try {
+      const r = await fetch(`http://localhost:${port}/api/matches`);
+      if (r.ok) {
+        const body = await r.json();
+        if (Array.isArray(body?.matches) && body.matches.length > 0) return;
+      }
+    } catch {
+      // retry
+    }
+    await new Promise((r) => setTimeout(r, 500));
+  }
+  throw new Error(`Demo match was not created within ${timeoutMs}ms`);
+}
+
 function subscribeLiveBalls(port) {
   const received = new Map(); // seq -> timestamp
   let ws;
   const readyPromise = new Promise((resolve, reject) => {
     ws = new WebSocket(`ws://localhost:${port}/ws?matchId=demo`);
-    const timer = setTimeout(() => reject(new Error(`WS ${port} snapshot timeout`)), 10_000);
+    const timer = setTimeout(() => reject(new Error(`WS ${port} snapshot timeout`)), 15_000);
     ws.on("message", (raw) => {
       const m = JSON.parse(String(raw));
       if (m.type === "snapshot") {
@@ -100,7 +117,8 @@ let clientB;
 
 try {
   await Promise.all([waitReady(PORT_A), waitReady(PORT_B)]);
-  // Allow auto-start simulator lock contention to settle
+  // Wait for fresh-DB demo seeding (teams, players, match) and simulator lock contention to settle
+  await waitForDemoMatch(PORT_A);
   await new Promise((r) => setTimeout(r, 1500));
 
   clientA = subscribeLiveBalls(PORT_A);
@@ -149,6 +167,10 @@ try {
       2,
     ),
   );
+} catch (err) {
+  console.error("--- Instance A logs ---\n" + instA.getLogs().slice(-1200));
+  console.error("--- Instance B logs ---\n" + instB.getLogs().slice(-1200));
+  throw err;
 } finally {
   clientA?.close();
   clientB?.close();

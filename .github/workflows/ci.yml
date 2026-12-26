@@ -30,8 +30,80 @@ jobs:
       - name: TypeScript build
         run: npm run build
 
-      - name: Run unit tests (no external DB/Redis required)
-        run: node --test tests/moderation.fallback.test.mjs tests/prediction.scoring.test.mjs tests/redis.lock.test.mjs tests/scoring.engine.test.mjs
+      - name: Run unit tests (18/18, no external DB/Redis required)
+        run: npm test
+
+  integration:
+    name: Two-Instance Integration Test (MongoDB + Redis)
+    runs-on: ubuntu-latest
+    services:
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 5
+    defaults:
+      run:
+        working-directory: server
+    env:
+      MONGODB_URI: mongodb://127.0.0.1:27017/krikbuzz_ci?replicaSet=rs0
+      REDIS_URL: redis://127.0.0.1:6379
+      JWT_SECRET: ci-test-jwt-secret-at-least-32-chars-long
+      NODE_ENV: test
+      BULLMQ_ENABLED: "true"
+      AUTO_START_DEMO_SIMULATOR: "true"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Start MongoDB 7 replica set (required for transactions)
+        run: |
+          docker run -d --name mongo-ci -p 27017:27017 mongo:7 --replSet rs0 --bind_ip_all
+          for i in $(seq 1 30); do
+            if docker exec mongo-ci mongosh --quiet --eval "db.adminCommand({ ping: 1 }).ok" >/dev/null 2>&1; then
+              break
+            fi
+            sleep 1
+          done
+          docker exec mongo-ci mongosh --quiet --eval 'rs.initiate({ _id: "rs0", members: [{ _id: 0, host: "127.0.0.1:27017" }] })'
+          for i in $(seq 1 30); do
+            if docker exec mongo-ci mongosh --quiet --eval "db.hello().isWritablePrimary" 2>/dev/null | grep -q true; then
+              echo "MongoDB replica set primary ready."
+              break
+            fi
+            sleep 1
+          done
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: server/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run two-instance live integration test
+        run: npm run test:integration
+
+      - name: Run explicit API & WebSocket contract tests
+        run: |
+          PORT=5000 INSTANCE_COUNT=1 node dist/server.js > /tmp/ci-server.log 2>&1 &
+          SERVER_PID=$!
+          trap "kill $SERVER_PID 2>/dev/null || true" EXIT
+          for i in $(seq 1 30); do
+            if curl -sf http://127.0.0.1:5000/api/health/ready >/dev/null 2>&1; then
+              echo "CI API server ready."
+              break
+            fi
+            sleep 1
+          done
+          API_BASE=http://127.0.0.1:5000/api WS_BASE=ws://127.0.0.1:5000/ws node tests/api.integration.mjs
 
   client:
     name: Client Build & Lint
@@ -53,8 +125,32 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: ESLint check (advisory until legacy React 19 hook lint cleanup)
+        continue-on-error: true
+        run: npm run lint
+
       - name: TypeScript & Vite production build
         run: npm run build
+
+  audit:
+    name: Dependency Vulnerability Scan
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Audit server production dependencies
+        working-directory: server
+        run: npm audit --audit-level=high --omit=dev
+
+      - name: Audit client production dependencies
+        working-directory: client
+        run: npm audit --audit-level=high --omit=dev
 
   secret-scan:
     name: Secret Hygiene Check

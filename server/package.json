@@ -7,7 +7,9 @@
     "dev": "tsx watch src/server.ts",
     "build": "tsc",
     "start": "node dist/server.js",
-    "test": "npm run build && node --test tests/*.test.mjs",
+    "test": "npm run build && node --test tests/auth.security.test.mjs tests/moderation.fallback.test.mjs tests/prediction.scoring.test.mjs tests/redis.lock.test.mjs tests/scoring.engine.test.mjs",
+    "test:integration": "npm run build && node --test tests/two-instance.test.mjs",
+    "test:all": "npm run test && npm run test:integration",
     "test:ws-load": "node tests/ws.load.mjs"
   },
   "dependencies": {

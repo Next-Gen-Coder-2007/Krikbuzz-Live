@@ -1,4 +1,5 @@
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
+import bcrypt from "bcryptjs";
 import mongoose from "mongoose";
 import { Ball } from "../models/ball.model.js";
 import { Innings } from "../models/innings.model.js";
@@ -178,7 +179,25 @@ async function resolveAdminUserId(preferredUserId?: string): Promise<string> {
   if (admin) return admin._id.toString();
   const anyUser = await User.findOne().select("_id").lean();
   if (anyUser) return anyUser._id.toString();
-  throw new Error("No user account exists in MongoDB to attribute demo deliveries.");
+
+  // Auto-seed a non-interactive system user on a fresh empty database (idempotent across instances)
+  const systemEmail = "simulator@krikbuzz.live";
+  const hashedPassword = await bcrypt.hash(randomBytes(24).toString("hex"), 12);
+  const upserted = await User.findOneAndUpdate(
+    { email: systemEmail },
+    {
+      $setOnInsert: {
+        name: "Krikbuzz Simulator",
+        email: systemEmail,
+        password: hashedPassword,
+        role: "admin",
+      },
+    },
+    { upsert: true, returnDocument: "after" },
+  )
+    .select("_id")
+    .lean();
+  return upserted!._id.toString();
 }
 
 const BATTING_ORDER_WEIGHT: Record<string, number> = {
@@ -218,35 +237,140 @@ async function getTeamPlayersOrderedForMatch(
   return { battingOrder, bowlingPool };
 }
 
+const AUTO_DEMO_TEAMS = [
+  {
+    name: "India Demo XI",
+    shortName: "IND",
+    slug: "india-demo-xi",
+    country: "India",
+    countryCode: "IN",
+    accentColor: "#1D4ED8",
+    players: [
+      { firstName: "Rohit", lastName: "Sharma", role: "batter", jerseyNumber: 45 },
+      { firstName: "Virat", lastName: "Kohli", role: "batter", jerseyNumber: 18 },
+      { firstName: "Suryakumar", lastName: "Yadav", role: "batter", jerseyNumber: 63 },
+      { firstName: "Rishabh", lastName: "Pant", role: "wicket_keeper", jerseyNumber: 17 },
+      { firstName: "Hardik", lastName: "Pandya", role: "all_rounder", jerseyNumber: 33 },
+      { firstName: "Ravindra", lastName: "Jadeja", role: "all_rounder", jerseyNumber: 8 },
+      { firstName: "Jasprit", lastName: "Bumrah", role: "bowler", jerseyNumber: 93 },
+      { firstName: "Mohammed", lastName: "Siraj", role: "bowler", jerseyNumber: 73 },
+      { firstName: "Arshdeep", lastName: "Singh", role: "bowler", jerseyNumber: 2 },
+      { firstName: "Kuldeep", lastName: "Yadav", role: "bowler", jerseyNumber: 23 },
+      { firstName: "Shubman", lastName: "Gill", role: "batter", jerseyNumber: 77 },
+    ],
+  },
+  {
+    name: "Australia Demo XI",
+    shortName: "AUS",
+    slug: "australia-demo-xi",
+    country: "Australia",
+    countryCode: "AU",
+    accentColor: "#CA8A04",
+    players: [
+      { firstName: "Travis", lastName: "Head", role: "batter", jerseyNumber: 62 },
+      { firstName: "David", lastName: "Warner", role: "batter", jerseyNumber: 31 },
+      { firstName: "Mitchell", lastName: "Marsh", role: "all_rounder", jerseyNumber: 8 },
+      { firstName: "Glenn", lastName: "Maxwell", role: "all_rounder", jerseyNumber: 32 },
+      { firstName: "Josh", lastName: "Inglis", role: "wicket_keeper", jerseyNumber: 48 },
+      { firstName: "Marcus", lastName: "Stoinis", role: "all_rounder", jerseyNumber: 17 },
+      { firstName: "Pat", lastName: "Cummins", role: "bowler", jerseyNumber: 30 },
+      { firstName: "Mitchell", lastName: "Starc", role: "bowler", jerseyNumber: 56 },
+      { firstName: "Josh", lastName: "Hazlewood", role: "bowler", jerseyNumber: 38 },
+      { firstName: "Adam", lastName: "Zampa", role: "bowler", jerseyNumber: 88 },
+      { firstName: "Steve", lastName: "Smith", role: "batter", jerseyNumber: 49 },
+    ],
+  },
+] as const;
+
+async function ensureMinimumDemoTeamsAndPlayers(): Promise<void> {
+  const actorId = new mongoose.Types.ObjectId(await resolveAdminUserId());
+  for (const t of AUTO_DEMO_TEAMS) {
+    const teamDoc = await Team.findOneAndUpdate(
+      { shortName: t.shortName },
+      {
+        $setOnInsert: {
+          name: t.name,
+          shortName: t.shortName,
+          slug: t.slug,
+          country: t.country,
+          countryCode: t.countryCode,
+          accentColor: t.accentColor,
+          teamType: "international",
+          gender: "men",
+          status: "active",
+          createdBy: actorId,
+        },
+      },
+      { upsert: true, returnDocument: "after" },
+    )
+      .select("_id")
+      .lean();
+
+    if (!teamDoc) continue;
+    for (const p of t.players) {
+      const fullName = `${p.firstName} ${p.lastName}`;
+      const slug = `${t.shortName.toLowerCase()}-${p.firstName.toLowerCase()}-${p.lastName.toLowerCase()}`;
+      await Player.findOneAndUpdate(
+        { slug },
+        {
+          $setOnInsert: {
+            fullName,
+            displayName: fullName,
+            slug,
+            nationality: t.country,
+            countryCode: t.countryCode,
+            gender: "men",
+            role: p.role,
+            jerseyNumber: p.jerseyNumber,
+            team: teamDoc._id,
+            status: "active",
+            createdBy: actorId,
+          },
+        },
+        { upsert: true },
+      );
+    }
+  }
+}
+
 async function pickTwoRandomDemoTeams(): Promise<
   [
     { _id: mongoose.Types.ObjectId; name: string; shortName: string; xi: mongoose.Types.ObjectId[] },
     { _id: mongoose.Types.ObjectId; name: string; shortName: string; xi: mongoose.Types.ObjectId[] },
   ]
 > {
-  const activeTeams = await Team.find({ status: "active" })
-    .select("_id name shortName")
-    .lean();
+  const findEligible = async () => {
+    const activeTeams = await Team.find({ status: "active" })
+      .select("_id name shortName")
+      .lean();
 
-  const shuffled = shuffle(activeTeams);
-  const eligible: {
-    _id: mongoose.Types.ObjectId;
-    name: string;
-    shortName: string;
-    xi: mongoose.Types.ObjectId[];
-  }[] = [];
+    const shuffled = shuffle(activeTeams);
+    const eligible: {
+      _id: mongoose.Types.ObjectId;
+      name: string;
+      shortName: string;
+      xi: mongoose.Types.ObjectId[];
+    }[] = [];
 
-  for (const team of shuffled) {
-    const { battingOrder } = await getTeamPlayersOrderedForMatch(team._id);
-    if (battingOrder.length >= 6) {
-      eligible.push({
-        _id: team._id,
-        name: team.name,
-        shortName: team.shortName,
-        xi: battingOrder,
-      });
+    for (const team of shuffled) {
+      const { battingOrder } = await getTeamPlayersOrderedForMatch(team._id);
+      if (battingOrder.length >= 6) {
+        eligible.push({
+          _id: team._id,
+          name: team.name,
+          shortName: team.shortName,
+          xi: battingOrder,
+        });
+      }
+      if (eligible.length === 2) break;
     }
-    if (eligible.length === 2) break;
+    return eligible;
+  };
+
+  let eligible = await findEligible();
+  if (eligible.length < 2) {
+    await ensureMinimumDemoTeamsAndPlayers();
+    eligible = await findEligible();
   }
 
   if (eligible.length < 2) {

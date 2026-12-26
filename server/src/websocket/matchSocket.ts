@@ -226,6 +226,7 @@ export function broadcastBallRecorded(
       ...(cycleId ? { cycleId } : {}),
       seq: ball.sequence,
       sequence: ball.sequence,
+      emittedAtMs: Date.now(),
       ball,
       innings,
     },

@@ -4,7 +4,7 @@ Automated test suite powered by Node.js built-in **`node:test`** and **`node:ass
 
 - **Runtime:** Node.js `v22.23.2`
 - **Last Recorded Run:** `2026-12-25`
-- **Result:** **18 / 18 passed** (`0` failed, `0` skipped, `1,257.97 ms`)
+- **Result:** **21 / 21 unit & security tests** (`npm test`) + **1 / 1 two-instance integration test** (`npm run test:integration`) = **22 / 22 total** (`0` failed, `0` skipped)
 
 ---
 
@@ -13,8 +13,14 @@ Automated test suite powered by Node.js built-in **`node:test`** and **`node:ass
 ```powershell
 cd "e:\Krikbuzz Live\server"
 
-# Build TypeScript and run all automated unit tests
+# Build TypeScript and run all 21 self-contained unit & security tests (no DB/Redis required)
 npm.cmd test
+
+# Build TypeScript and run the live two-instance integration test (requires MongoDB replica set + Redis)
+npm.cmd run test:integration
+
+# Run all 22 tests (21 unit/security + 1 two-instance integration)
+npm.cmd run test:all
 
 # Run the 50-client simultaneous WebSocket load test (with server running)
 npm.cmd run test:ws-load
