@@ -329,8 +329,8 @@ export async function handleBallCommittedForPredictions(
     // Lock open predictions atomically on any delivery in the over
     await lockPredictionsForOver(matchId, inningsNumber, over);
 
-    // Score predictions only once the over is completed
-    if (Boolean(ball.overCompleted)) {
+    // Score predictions when an over completes OR when the innings ends on a partial over
+    if (Boolean(ball.overCompleted) || Boolean(ball.inningsCompleted)) {
       await scorePredictionsForOver(matchId, inningsNumber, over);
     }
   } catch (err) {

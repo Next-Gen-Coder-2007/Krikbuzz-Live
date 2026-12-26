@@ -636,7 +636,7 @@ export async function generateInningsSummaryWithGemini(
     }
 
     const summary = parsed.summary.trim().slice(0, 360);
-    const highlights = (parsed.highlights as string[]).map((h) => h.trim().slice(0, 140)) as [
+    const highlights = (parsed.highlights as string[]).map((h) => h.trim().slice(0, 110)) as [
       string,
       string,
       string,

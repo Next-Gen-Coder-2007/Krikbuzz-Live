@@ -311,19 +311,68 @@ export async function checkRedisGenericRateLimit(
  * Distributed atomic fixed-window chat rate limiter using a Redis Lua script.
  * Returns null if Redis is unavailable so caller can gracefully fall back to in-memory.
  */
+// Atomic sliding-window rate limiter Lua script using a Redis Sorted Set (ZSET).
+// KEYS[1] = key
+// ARGV[1] = windowMs
+// ARGV[2] = maxRequests
+// ARGV[3] = nowMs
+// ARGV[4] = uniqueMember (avoids same-millisecond timestamp collisions)
+const SLIDING_WINDOW_RATE_LIMIT_LUA = `
+local key = KEYS[1]
+local windowMs = tonumber(ARGV[1])
+local maxReq = tonumber(ARGV[2])
+local nowMs = tonumber(ARGV[3])
+local member = ARGV[4]
+local windowStart = nowMs - windowMs
+
+redis.call("ZREMRANGEBYSCORE", key, "-inf", windowStart)
+local current = redis.call("ZCARD", key)
+
+if current >= maxReq then
+  local oldest = redis.call("ZRANGE", key, 0, 0, "WITHSCORES")
+  local oldestScore = tonumber(oldest[2]) or nowMs
+  local retryAfterMs = math.max(1, (oldestScore + windowMs) - nowMs)
+  redis.call("PEXPIRE", key, windowMs)
+  return { 0, current, retryAfterMs }
+end
+
+redis.call("ZADD", key, nowMs, member)
+redis.call("PEXPIRE", key, windowMs)
+return { 1, current + 1, 0 }
+`;
+
 export async function checkRedisChatRateLimit(
   userId: string,
   matchKey: string,
   maxMessages: number,
   windowMs: number,
-): Promise<{ allowed: boolean; retryAfterSeconds: number } | null> {
-  const res = await checkRedisGenericRateLimit(
-    `krikbuzz:rl:chat:${matchKey}:${userId}`,
-    maxMessages,
-    windowMs,
-  );
-  if (!res) return null;
-  return { allowed: res.allowed, retryAfterSeconds: res.retryAfterSeconds };
+): Promise<{ allowed: boolean; retryAfterSeconds: number; count: number } | null> {
+  if (!cmdClient || cmdClient.status !== "ready") return null;
+  const key = `krikbuzz:rl:chat:${matchKey}:${userId}`;
+  const nowMs = Date.now();
+  const member = `${nowMs}-${Math.random().toString(36).slice(2, 10)}`;
+  try {
+    const raw = (await cmdClient.eval(
+      SLIDING_WINDOW_RATE_LIMIT_LUA,
+      1,
+      key,
+      String(windowMs),
+      String(maxMessages),
+      String(nowMs),
+      member,
+    )) as [number, number, number];
+    const allowed = Number(raw[0]) === 1;
+    const count = Number(raw[1]);
+    const retryAfterMs = Number(raw[2]);
+    const retryAfterSeconds = allowed ? 0 : Math.max(1, Math.ceil(retryAfterMs / 1000));
+    return { allowed, retryAfterSeconds, count };
+  } catch (err) {
+    console.warn(
+      "[Redis:ratelimit] Sliding-window chat limit error:",
+      err instanceof Error ? err.message : err,
+    );
+    return null;
+  }
 }
 
 export interface RedisAudioClipRecord {

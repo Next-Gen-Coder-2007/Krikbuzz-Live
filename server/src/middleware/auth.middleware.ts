@@ -166,12 +166,27 @@ export const requireAdmin: RequestHandler = async (req, res, next) => {
       return;
     }
     const method = req.method.toUpperCase();
-    if (user.readOnly && method !== "GET" && method !== "HEAD" && method !== "OPTIONS") {
-      res.status(403).json({
-        error:
-          "Read-only demo admin preview. Write actions require an admin login or access key.",
-      });
-      return;
+    if (user.readOnly) {
+      const fullPath = `${req.baseUrl || ""}${req.path || ""}`.replace(/\/+$/, "") || "/";
+      const isAllowedReadOnlyGet =
+        (method === "GET" || method === "HEAD") &&
+        (fullPath === "/api/admin" ||
+          fullPath === "/api/admin/stats" ||
+          fullPath === "/api/simulator/status" ||
+          fullPath === "/api/matches" ||
+          /^\/api\/matches\/[^/]+$/.test(fullPath) ||
+          fullPath === "/api/teams" ||
+          /^\/api\/teams\/[^/]+$/.test(fullPath) ||
+          fullPath === "/api/players" ||
+          /^\/api\/players\/[^/]+$/.test(fullPath));
+
+      if (!isAllowedReadOnlyGet) {
+        res.status(403).json({
+          error:
+            "Read-only demo admin preview cannot access sensitive records or perform write actions.",
+        });
+        return;
+      }
     }
     res.locals.user = { id: user.id, role: dbUser.role, readOnly: user.readOnly === true };
     next();

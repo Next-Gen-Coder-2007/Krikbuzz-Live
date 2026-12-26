@@ -9,7 +9,7 @@ Built for mobile-first live cricket: scores fan out to every connected fan in mi
 ## Highlights
 
 - **Always-Live `demo` Match:** Auto-seeds teams/players and loops continuously with a delivery every 2–3 seconds, protected by a fail-closed Redis leader lease so multi-instance deployments never duplicate balls.
-- **Sub-Second Fan-Out & Exact Replay:** Native WebSocket hub (`/ws?matchId=<id>&since=<seq>`) backed by Redis Pub/Sub and MongoDB unique `(matchId, sequence)` replay — verified with **50 simultaneous clients**: true server-to-client latency **`p95: 2 ms` / `max: 2 ms`** (`emittedAtMs`), fan-out spread **`p95: 1.9 ms`**, `0` duplicates, `0` out-of-order.
+- **Sub-Second Fan-Out & Exact Replay:** Native WebSocket hub (`/ws?matchId=<id>&since=<seq>`) backed by Redis Pub/Sub and MongoDB unique `(matchId, sequence)` replay — verified locally with **50 simultaneous clients × 10 consecutive deliveries (`seq 22–31`)**: **`100%` delivery (`500/500`)**, true server-to-client latency **`p50: 3 ms` / `p95: 4 ms` / `max: 5 ms`** (`emittedAtMs`), fan-out spread **`p95: 3.37 ms`**, `0` duplicates, `0` out-of-order, `0` missing.
 - **Atomic Prediction Arena:** `OverLock` prevents late predictions the instant an over begins; unique compound index prevents double predictions; auto-scores `10` (exact bucket) / `3` (adjacent bucket) and updates the live leaderboard.
 - **4-Queue Async Pipeline (BullMQ + Redis):** Dedicated workers for `krikbuzz-commentary`, `krikbuzz-audio`, `krikbuzz-match-summary`, and `krikbuzz-push`, with deterministic job-ID deduplication, retries, and graceful in-memory fallback.
 - **Grounded AI + Voice + Bonus Features:** One-line commentary, Ask the Match (text + voice), 3-highlight innings summaries, AI chat moderation (HTTP `422`), Web Push wicket alerts, and offline-capable PWA scorecard.
@@ -82,7 +82,7 @@ The login page (`/login`) provides one-click **Quick Demo Access** buttons backe
 | Role | Email | Access |
 | --- | --- | --- |
 | **Fan Demo** | `demo.fan@krikbuzz.live` | Live matches, replay feed, predictions, leaderboard, chat, Ask the Match |
-| **Admin Demo** | `demo.admin@krikbuzz.live` | Full Fan access + Admin Console, scoring, simulator, moderation, BullMQ Inspector, AI toggles |
+| **Admin Demo (View)** | `demo.admin.preview@krikbuzz.live` | **Read-only preview** by default (dashboard/stats/matches/teams/players GETs only; sensitive GETs and all writes return `403`). Full write-capable `demo.admin@krikbuzz.live` requires `DEMO_ADMIN_ACCESS_KEY`. |
 
 Demo accounts are provisioned on demand with cryptographically random 24-byte hashed passwords (no hardcoded passwords in source). Standard `POST /api/auth/signup` enforces at least 8 characters with at least one letter and one number (e.g., `TestPass123`).
 
@@ -144,8 +144,8 @@ Verified evidence recorded in [docs/evidence.json](docs/evidence.json) and [docs
 | **Unit & Security Suite (`npm test`)** | `21/21` passed (self-contained, no external DB/Redis) |
 | **Two-Instance Integration (`npm run test:integration`)** | `1/1` passed (separate CI job with MongoDB `rs0` + Redis) |
 | **Combined Suite (`npm run test:all`)** | `22/22` passed |
-| **50 Simultaneous WS Clients (`seq 234–235`)** | `50/50` delivered · **server-to-client latency** (`emittedAtMs`): p50 `1 ms` · p95 `2 ms` · max `2 ms` · **fan-out spread**: p50 `0.82 ms` · p95 `1.9 ms` · max `2.1 ms` · `0` duplicates · `0` out-of-order |
-| **Mid-Match Reconnect Replay (`since=233`)** | Contiguous replay (`2` balls: `234..235`), `0` duplicates |
+| **50 Simultaneous WS Clients × 10 Consecutive Balls (`seq 22–31`, localhost)** | `100%` delivered (`500/500`) · **server-to-client latency** (`emittedAtMs`): p50 `3 ms` · p95 `4 ms` · p99 `5 ms` · max `5 ms` · **fan-out spread**: p50 `1.67 ms` · p95 `3.37 ms` · max `3.99 ms` · `0` duplicates · `0` out-of-order · `0` missing |
+| **Mid-Match Reconnect Replay (`since=21` → `snapSeq=31`)** | Contiguous replay (`10` balls: `22..31`), `0` duplicates |
 | **Redis Disconnect Fail-Closed** | `acquireReturned: false`, `renewReturned: false` |
 | **Concurrent Duplicate Ball Race** | `1` inserted, `1` rejected with MongoDB `E11000` |
 | **Two-Instance Pub/Sub Test** | Only one simulator owns the Redis lease; fans on both instances receive identical ball sequences |

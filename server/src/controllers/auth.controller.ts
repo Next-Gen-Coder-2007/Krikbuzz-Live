@@ -36,6 +36,13 @@ function formatUser(user: Pick<IUser, "name" | "email" | "role" | "createdAt"> &
   };
 }
 
+const RESERVED_SYSTEM_EMAILS = new Set([
+  "demo.fan@krikbuzz.live",
+  "demo.admin@krikbuzz.live",
+  "demo.admin.preview@krikbuzz.live",
+  "simulator@krikbuzz.live",
+]);
+
 export const signup: RequestHandler = async (req, res) => {
   const parsed = signupSchema.safeParse(req.body);
   if (!parsed.success) {
@@ -46,6 +53,13 @@ export const signup: RequestHandler = async (req, res) => {
   }
 
   const { name, email, password } = parsed.data;
+
+  if (RESERVED_SYSTEM_EMAILS.has(email)) {
+    res.status(403).json({
+      error: "This email address is reserved for system accounts.",
+    });
+    return;
+  }
 
   try {
     const settings = await getRuntimeSettings();
@@ -219,8 +233,9 @@ export const demoLogin: RequestHandler = async (req, res) => {
         role,
       });
     } else if (user.role !== role) {
-      user.role = role;
-      await user.save();
+      // Never mutate an existing user's role during demo login
+      res.status(403).json({ error: "Existing demo account role mismatch." });
+      return;
     }
 
     const token = signAccessToken(user._id.toString(), user.role, {

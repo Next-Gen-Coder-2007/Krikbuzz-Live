@@ -71,7 +71,33 @@ try {
       headers: { Authorization: `Bearer ${demoBody.token}` },
     });
     assert.equal(simRes.status, 403);
-    return "GET 200 / PATCH 403 / simulate 403";
+
+    const modGetRes = await fetch(`${API_BASE}/moderation/messages`, {
+      headers: { Authorization: `Bearer ${demoBody.token}` },
+    });
+    assert.equal(modGetRes.status, 403);
+
+    const settingsGetRes = await fetch(`${API_BASE}/settings`, {
+      headers: { Authorization: `Bearer ${demoBody.token}` },
+    });
+    assert.equal(settingsGetRes.status, 403);
+
+    const queuesGetRes = await fetch(`${API_BASE}/admin/queues`, {
+      headers: { Authorization: `Bearer ${demoBody.token}` },
+    });
+    assert.equal(queuesGetRes.status, 403);
+
+    const reservedSignupRes = await fetch(`${API_BASE}/auth/signup`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        name: "Attacker",
+        email: "demo.admin@krikbuzz.live",
+        password: "StrongPassword123",
+      }),
+    });
+    assert.equal(reservedSignupRes.status, 403);
+    return "GET stats 200 / sensitive GETs 403 / writes 403 / reserved signup 403";
   });
 
   await step("POST /auth/signup returns { token, user }", async () => {

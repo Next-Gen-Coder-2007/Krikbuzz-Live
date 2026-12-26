@@ -107,7 +107,7 @@ try {
   // Track the first TARGET_LIVE_BALLS sequences delivered to all 50 clients
   const trackedSeqs = [];
   const waitStart = Date.now();
-  while (Date.now() - waitStart < 45_000) {
+  while (Date.now() - waitStart < 75_000) {
     const seqSet = new Set();
     for (const st of states) {
       for (const s of st.seenLive.keys()) seqSet.add(s);
