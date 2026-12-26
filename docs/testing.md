@@ -38,33 +38,36 @@ npm.cmd run test:ws-load
 
 | # | Suite File | Test Case | Status | Duration |
 |---|---|---|---|---|
-| 1 | `moderation.fallback.test.mjs` | Moderation fallback allows normal cricket banter when Gemini is disabled | PASS | `2.11 ms` |
-| 2 | `moderation.fallback.test.mjs` | Moderation fallback blocks literal and obfuscated abusive messages | PASS | `0.55 ms` |
-| 3 | `prediction.scoring.test.mjs` | `getBucketForRuns` maps runs accurately (`0-5`, `6-10`, `11+`) | PASS | `1.03 ms` |
-| 4 | `prediction.scoring.test.mjs` | `calculatePredictionPoints` awards `10` exact, `3` adjacent, `0` miss | PASS | `0.22 ms` |
-| 5 | `redis.lock.test.mjs` | Distributed lock allows single-instance mode when `REDIS_URL` is unset | PASS | `1.52 ms` |
-| 6 | `redis.lock.test.mjs` | Distributed lock fails closed when `REDIS_URL` is configured but Redis client is not ready | PASS | `0.32 ms` |
-| 7 | `scoring.engine.test.mjs` | `formatOvers` formats legal balls into cricket notation | PASS | `3.74 ms` |
-| 8 | `scoring.engine.test.mjs` | `calculateRunRate` and `calculateRequiredRunRate` handle zero and positive balls | PASS | `0.32 ms` |
-| 9 | `scoring.engine.test.mjs` | Format defaults and bowler quota follow cricket rules | PASS | `0.25 ms` |
-| 10 | `scoring.engine.test.mjs` | `isBowlerCreditedWicket` excludes `run_out` | PASS | `0.20 ms` |
-| 11 | `scoring.engine.test.mjs` | Single run rotates strike and increments `legalBalls` | PASS | `0.66 ms` |
-| 12 | `scoring.engine.test.mjs` | Four and six mark boundary metadata correctly | PASS | `0.27 ms` |
-| 13 | `scoring.engine.test.mjs` | Wide delivery is illegal and adds extra run | PASS | `0.33 ms` |
-| 14 | `scoring.engine.test.mjs` | Wide with `runsOffBat` throws `ScoringRuleError` | PASS | `0.64 ms` |
-| 15 | `scoring.engine.test.mjs` | No-ball with `runsOffBat` adds both penalty and bat runs | PASS | `0.60 ms` |
-| 16 | `scoring.engine.test.mjs` | 6th legal ball completes over and rotates strike | PASS | `0.61 ms` |
-| 17 | `scoring.engine.test.mjs` | 10th wicket ends innings with `all_out` | PASS | `0.32 ms` |
-| 18 | `scoring.engine.test.mjs` | Reaching chase target completes innings with `target_reached` | PASS | `0.21 ms` |
+| 1 | `auth.security.test.mjs` | `bcrypt` hashes passwords securely with cost factor 12 | PASS | `1,106.36 ms` |
+| 2 | `auth.security.test.mjs` | `requireAuth` rejects missing, invalid, and expired tokens with `401` | PASS | `6.17 ms` |
+| 3 | `auth.security.test.mjs` | `signAccessToken` preserves `role` and optional `readOnly` flag | PASS | `2.32 ms` |
+| 4 | `moderation.fallback.test.mjs` | Moderation fallback allows normal cricket banter when Gemini is disabled | PASS | `2.11 ms` |
+| 5 | `moderation.fallback.test.mjs` | Moderation fallback blocks literal and obfuscated abusive messages | PASS | `0.55 ms` |
+| 6 | `prediction.scoring.test.mjs` | `getBucketForRuns` maps runs accurately (`0-5`, `6-10`, `11+`) | PASS | `1.03 ms` |
+| 7 | `prediction.scoring.test.mjs` | `calculatePredictionPoints` awards `10` exact, `3` adjacent, `0` miss | PASS | `0.22 ms` |
+| 8 | `redis.lock.test.mjs` | Distributed lock allows single-instance mode when `REDIS_URL` is unset | PASS | `1.52 ms` |
+| 9 | `redis.lock.test.mjs` | Distributed lock fails closed when `REDIS_URL` is configured but Redis client is not ready | PASS | `0.32 ms` |
+| 10 | `scoring.engine.test.mjs` | `formatOvers` formats legal balls into cricket notation | PASS | `3.74 ms` |
+| 11 | `scoring.engine.test.mjs` | `calculateRunRate` and `calculateRequiredRunRate` handle zero and positive balls | PASS | `0.32 ms` |
+| 12 | `scoring.engine.test.mjs` | Format defaults and bowler quota follow cricket rules | PASS | `0.25 ms` |
+| 13 | `scoring.engine.test.mjs` | `isBowlerCreditedWicket` excludes `run_out` | PASS | `0.20 ms` |
+| 14 | `scoring.engine.test.mjs` | Single run rotates strike and increments `legalBalls` | PASS | `0.66 ms` |
+| 15 | `scoring.engine.test.mjs` | Four and six mark boundary metadata correctly | PASS | `0.27 ms` |
+| 16 | `scoring.engine.test.mjs` | Wide delivery is illegal and adds extra run | PASS | `0.33 ms` |
+| 17 | `scoring.engine.test.mjs` | Wide with `runsOffBat` throws `ScoringRuleError` | PASS | `0.64 ms` |
+| 18 | `scoring.engine.test.mjs` | No-ball with `runsOffBat` adds both penalty and bat runs | PASS | `0.60 ms` |
+| 19 | `scoring.engine.test.mjs` | 6th legal ball completes over and rotates strike | PASS | `0.61 ms` |
+| 20 | `scoring.engine.test.mjs` | 10th wicket ends innings with `all_out` | PASS | `0.32 ms` |
+| 21 | `scoring.engine.test.mjs` | Reaching chase target completes innings with `target_reached` | PASS | `0.21 ms` |
 
 ### Summary
 ```text
-# tests 18
-# pass 18
+# tests 21
+# pass 21
 # fail 0
 # cancelled 0
 # skipped 0
-# duration_ms 1257.9661
+# duration_ms 2527.67
 ```
 
 ---

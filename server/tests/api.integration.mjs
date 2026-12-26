@@ -41,6 +41,39 @@ try {
     return "200 ok";
   });
 
+  await step("Read-only Admin Demo preview allows GET /admin/stats but blocks mutations with 403", async () => {
+    const demoRes = await fetch(`${API_BASE}/auth/demo`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ role: "admin" }),
+    });
+    assert.equal(demoRes.status, 200);
+    const demoBody = await demoRes.json();
+    assert.equal(demoBody.readOnly, true);
+
+    const getRes = await fetch(`${API_BASE}/admin/stats`, {
+      headers: { Authorization: `Bearer ${demoBody.token}` },
+    });
+    assert.equal(getRes.status, 200);
+
+    const patchRes = await fetch(`${API_BASE}/settings`, {
+      method: "PATCH",
+      headers: {
+        Authorization: `Bearer ${demoBody.token}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ maintenanceMode: true }),
+    });
+    assert.equal(patchRes.status, 403);
+
+    const simRes = await fetch(`${API_BASE}/matches/demo/simulate`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${demoBody.token}` },
+    });
+    assert.equal(simRes.status, 403);
+    return "GET 200 / PATCH 403 / simulate 403";
+  });
+
   await step("POST /auth/signup returns { token, user }", async () => {
     const r = await fetch(`${API_BASE}/auth/signup`, {
       method: "POST",

@@ -30,7 +30,7 @@ jobs:
       - name: TypeScript build
         run: npm run build
 
-      - name: Run unit tests (18/18, no external DB/Redis required)
+      - name: Run unit & security tests (21/21, no external DB/Redis required)
         run: npm test
 
   integration:
@@ -104,6 +104,11 @@ jobs:
             sleep 1
           done
           API_BASE=http://127.0.0.1:5000/api WS_BASE=ws://127.0.0.1:5000/ws node tests/api.integration.mjs
+
+      - name: Run prediction & scoring concurrency tests
+        run: |
+          node tests/prediction.concurrency.mjs
+          node tests/scoring.concurrency.mjs
 
   client:
     name: Client Build & Lint

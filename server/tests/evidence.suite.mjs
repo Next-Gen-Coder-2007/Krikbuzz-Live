@@ -20,7 +20,7 @@ import { acquireDistributedLock, renewDistributedLock } from "../dist/config/red
 
 const PORT = 5015;
 const CLIENTS = 50;
-const TARGET_LIVE_BALLS = 2;
+const TARGET_LIVE_BALLS = 10;
 
 const proc = spawn(process.execPath, ["dist/server.js"], {
   env: {
@@ -107,7 +107,7 @@ try {
   // Track the first TARGET_LIVE_BALLS sequences delivered to all 50 clients
   const trackedSeqs = [];
   const waitStart = Date.now();
-  while (Date.now() - waitStart < 25_000) {
+  while (Date.now() - waitStart < 45_000) {
     const seqSet = new Set();
     for (const st of states) {
       for (const s of st.seenLive.keys()) seqSet.add(s);
@@ -278,6 +278,14 @@ try {
         : null,
       totalDuplicates,
       totalOutOfOrder,
+      deliveryPct: Number(
+        (
+          (perBall.reduce((sum, b) => sum + b.delivered, 0) /
+            (perBall.length * CLIENTS || 1)) *
+          100
+        ).toFixed(2),
+      ),
+      missingSeqCount: perBall.reduce((sum, b) => sum + (b.expected - b.delivered), 0),
     },
     midMatchReconnectReplay: {
       since: reconnectFrom,
