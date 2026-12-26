@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { CommentaryType } from "./commentary.types.js";
 import { getRedisAudioClip, setRedisAudioClip } from "../config/redis.js";
 import { getCachedRuntimeSettings } from "./settings.service.js";
@@ -27,6 +28,7 @@ interface ElevenLabsMetrics {
   droppedStale: number;
   lastLatencyMs: number | null;
   lastError: string | null;
+  quotaExceededUntil: number | null;
 }
 
 const DEFAULT_MODEL_ID = "eleven_flash_v2_5";
@@ -39,8 +41,12 @@ const LIVE_REDIS_TTL_SEC = 10 * 60; // 10 minutes
 const RESULT_REDIS_TTL_SEC = 24 * 60 * 60; // 24 hours
 
 const audioCache = new Map<string, CachedAudioClip>();
+// Phrase-level cache keyed by normalized speech text so repeated hype lines cost 0 credits
+const phraseCache = new Map<string, { buffer: Buffer; contentType: string; createdAt: number }>();
 // Coalesce concurrent synthesis requests for the same commentaryId to avoid duplicate ElevenLabs billing
 const inFlightSynthesis = new Map<string, Promise<CachedAudioClip>>();
+
+const QUOTA_COOLDOWN_MS = 10 * 60 * 1000; // Pause TTS calls for 10 min after quota_exceeded
 
 const metrics: ElevenLabsMetrics = {
   requests: 0,
@@ -50,12 +56,14 @@ const metrics: ElevenLabsMetrics = {
   droppedStale: 0,
   lastLatencyMs: null,
   lastError: null,
+  quotaExceededUntil: null,
 };
 
 export function isElevenLabsConfigured(): boolean {
   if (!getCachedRuntimeSettings().elevenLabsVoiceEnabled) return false;
   const flag = process.env.ELEVENLABS_ENABLED?.trim().toLowerCase();
   if (flag === "false" || flag === "0") return false;
+  if (metrics.quotaExceededUntil && Date.now() < metrics.quotaExceededUntil) return false;
   return Boolean(process.env.ELEVENLABS_API_KEY?.trim());
 }
 
@@ -168,7 +176,7 @@ export function prepareCricketSpeechText(raw: string, type: CommentaryType): str
     text = text.replace(/^SIX!/i, "Six! ...").replace(/^FOUR!/i, "Four! ...");
   }
 
-  return text.slice(0, type === "MATCH_RESULT" ? 1500 : 600);
+  return text.slice(0, type === "MATCH_RESULT" ? 450 : 140);
 }
 
 function pruneExpiredCache(): void {
@@ -176,6 +184,11 @@ function pruneExpiredCache(): void {
   for (const [key, clip] of audioCache.entries()) {
     if (now - clip.createdAt > CACHE_TTL_MS) {
       audioCache.delete(key);
+    }
+  }
+  for (const [key, entry] of phraseCache.entries()) {
+    if (now - entry.createdAt > RESULT_REDIS_TTL_SEC * 1000) {
+      phraseCache.delete(key);
     }
   }
 }
@@ -241,6 +254,28 @@ export async function synthesizeCommentaryAudio(params: {
     }
 
     const speechText = prepareCricketSpeechText(params.text, params.type);
+    const phraseKey = createHash("sha256")
+      .update(`${params.type}:${speechText.toLowerCase().trim()}`)
+      .digest("hex")
+      .slice(0, 24);
+    const cachedPhrase = phraseCache.get(phraseKey);
+    if (cachedPhrase) {
+      const reused: CachedAudioClip = {
+        buffer: cachedPhrase.buffer,
+        contentType: cachedPhrase.contentType,
+        commentaryId: params.commentaryId,
+        matchId: params.matchId,
+        eventSequence: params.eventSequence,
+        createdAt: Date.now(),
+      };
+      storeLocalCache(reused);
+      const ttlSeconds =
+        params.type === "MATCH_RESULT" ? RESULT_REDIS_TTL_SEC : LIVE_REDIS_TTL_SEC;
+      await setRedisAudioClip(reused, ttlSeconds);
+      metrics.cacheHits += 1;
+      return reused;
+    }
+
     const voiceSettings = getVoiceSettingsForEvent(params.type);
     const url = `https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(config.voiceId)}?output_format=mp3_44100_128`;
 
@@ -269,6 +304,12 @@ export async function synthesizeCommentaryAudio(params: {
 
       if (!response.ok) {
         const errBody = await response.text().catch(() => "");
+        if (errBody.includes("quota_exceeded")) {
+          metrics.quotaExceededUntil = Date.now() + QUOTA_COOLDOWN_MS;
+          console.warn(
+            "[ElevenLabs] Monthly quota exceeded; pausing TTS synthesis for 10 minutes.",
+          );
+        }
         throw new Error(
           `ElevenLabs API ${response.status}: ${errBody.slice(0, 180) || response.statusText}`,
         );
@@ -289,6 +330,16 @@ export async function synthesizeCommentaryAudio(params: {
         createdAt: Date.now(),
       };
 
+      phraseCache.set(phraseKey, {
+        buffer,
+        contentType: "audio/mpeg",
+        createdAt: Date.now(),
+      });
+      while (phraseCache.size > MAX_CACHE_ENTRIES) {
+        const oldestKey = phraseCache.keys().next().value;
+        if (oldestKey !== undefined) phraseCache.delete(oldestKey);
+      }
+
       storeLocalCache(clip);
       const ttlSeconds =
         params.type === "MATCH_RESULT" ? RESULT_REDIS_TTL_SEC : LIVE_REDIS_TTL_SEC;
@@ -297,6 +348,7 @@ export async function synthesizeCommentaryAudio(params: {
       metrics.successes += 1;
       metrics.lastLatencyMs = Math.round(performance.now() - startedAt);
       metrics.lastError = null;
+      metrics.quotaExceededUntil = null;
       return clip;
     } catch (err) {
       metrics.failures += 1;

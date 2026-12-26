@@ -26,15 +26,21 @@ const AUDIO_PRIORITIES: Record<CommentaryType, number> = {
   BALL_COMMENTARY: 20,
 };
 
-// Synthesize ElevenLabs audio ONLY for broadcast-worthy moments (overs, wickets, boundaries, summaries, results)
-// so ordinary dots/singles don't spam audio or burn API quota.
+// Synthesize ElevenLabs audio ONLY for high-impact moments (wickets, sixes, match wrap-up)
+// to minimize credit consumption (~75–85% savings per match vs voicing fours/over summaries).
 const VOICE_WORTHY_TYPES = new Set<CommentaryType>([
   "WICKET_ANNOUNCEMENT",
   "BOUNDARY_ANNOUNCEMENT",
-  "OVER_SUMMARY",
-  "INNINGS_SUMMARY",
   "MATCH_RESULT",
 ]);
+
+function isVoiceWorthyCommentary(commentary: FormattedCommentary): boolean {
+  if (!VOICE_WORTHY_TYPES.has(commentary.type)) return false;
+  if (commentary.type === "BOUNDARY_ANNOUNCEMENT") {
+    return /\bsix\b|\bsixes\b|\bmaximum\b/i.test(commentary.commentary);
+  }
+  return true;
+}
 
 interface AudioJob {
   commentaryId: string;
@@ -169,7 +175,7 @@ export function scheduleCommentaryAudio(
   commentary: FormattedCommentary,
 ): void {
   if (!isElevenLabsConfigured()) return;
-  if (!VOICE_WORTHY_TYPES.has(commentary.type)) return;
+  if (!isVoiceWorthyCommentary(commentary)) return;
   if (!commentary.commentary?.trim()) return;
   if (seenIds.has(commentary.id)) return;
 
