@@ -4,7 +4,6 @@ import { motion } from "framer-motion";
 import { Eye, EyeOff, ArrowLeft } from "lucide-react";
 import { useMessage } from "../context/MessageContext.tsx";
 import { api, getApiErrorMessage } from "../api/client.ts";
-import GoogleIcon from "../components/GoogleIcon.tsx";
 
 export default function Register() {
   const [name, setName] = useState("");
@@ -15,7 +14,7 @@ export default function Register() {
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
   const [loading, setLoading] = useState(false);
   const navigate = useNavigate();
-  const { showError, showSuccess, showInfo } = useMessage();
+  const { showError, showSuccess } = useMessage();
 
   const handleSubmit = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
@@ -49,10 +48,6 @@ export default function Register() {
     } finally {
       setLoading(false);
     }
-  };
-
-  const handleGoogleClick = () => {
-    showInfo("Not implemented yet.");
   };
 
   return (
@@ -109,21 +104,6 @@ export default function Register() {
               <p className="mt-1 text-sm text-[#4B5563]">
                 Create your account to predict overs &amp; join live match chat.
               </p>
-            </div>
-            <button
-              type="button"
-              onClick={handleGoogleClick}
-              className="min-h-11 w-full rounded-xl border border-[#E5E7EB] bg-white px-4 py-2.5 text-sm font-semibold text-[#111827] shadow-sm inline-flex items-center justify-center gap-3 hover:border-[#CBD5E1] hover:bg-[#F9FAFB] transition-colors cursor-pointer"
-            >
-              <GoogleIcon />
-              Continue with Google
-            </button>
-            <div className="my-4 flex items-center gap-3">
-              <span className="h-px flex-1 bg-[#E5E7EB]" />
-              <span className="text-[11px] font-bold uppercase tracking-[0.14em] text-[#6B7280]">
-                or
-              </span>
-              <span className="h-px flex-1 bg-[#E5E7EB]" />
             </div>
             <form onSubmit={handleSubmit} className="space-y-3" noValidate>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">

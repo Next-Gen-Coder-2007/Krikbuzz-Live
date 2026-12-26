@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import type { RequestHandler } from "express";
 import bcrypt from "bcryptjs";
 import { z } from "zod";
@@ -156,4 +157,46 @@ export const logout: RequestHandler = async (req, res) => {
   }
   clearAuthCookie(res);
   res.status(200).json({ message: "Logged out successfully." });
+};
+
+const demoLoginSchema = z.object({
+  role: z.enum(["fan", "admin"]),
+});
+
+export const demoLogin: RequestHandler = async (req, res) => {
+  const parsed = demoLoginSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: "Demo role must be 'fan' or 'admin'." });
+    return;
+  }
+
+  const { role } = parsed.data;
+  const demoEmail = role === "admin" ? "demo.admin@krikbuzz.live" : "demo.fan@krikbuzz.live";
+  const demoName = role === "admin" ? "Demo Admin" : "Demo Fan";
+
+  try {
+    let user = await User.findOne({ email: demoEmail });
+    if (!user) {
+      const hashedPassword = await bcrypt.hash(randomBytes(24).toString("hex"), 12);
+      user = await User.create({
+        name: demoName,
+        email: demoEmail,
+        password: hashedPassword,
+        role,
+      });
+    } else if (user.role !== role) {
+      user.role = role;
+      await user.save();
+    }
+
+    const token = signAccessToken(user._id.toString(), user.role);
+    setAuthCookie(res, token);
+    res.status(200).json({
+      token,
+      user: formatUser(user),
+    });
+  } catch (err) {
+    console.error("Demo login error:", err);
+    res.status(500).json({ error: "Failed to sign in to demo account." });
+  }
 };

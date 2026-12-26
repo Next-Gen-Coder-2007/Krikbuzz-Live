@@ -1,16 +1,16 @@
 import { useState, type FormEvent } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { motion } from "framer-motion";
-import { Eye, EyeOff, ArrowLeft } from "lucide-react";
+import { Eye, EyeOff, ArrowLeft, ShieldCheck, User as UserIcon } from "lucide-react";
 import { useMessage } from "../context/MessageContext.tsx";
 import { api, getApiErrorMessage } from "../api/client.ts";
-import GoogleIcon from "../components/GoogleIcon.tsx";
 
 export default function Login() {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
+  const [demoLoadingRole, setDemoLoadingRole] = useState<"fan" | "admin" | null>(null);
   const navigate = useNavigate();
   const { showError, showSuccess, showInfo } = useMessage();
 
@@ -39,8 +39,21 @@ export default function Login() {
     }
   };
 
-  const handleGoogleClick = () => {
-    showInfo("Not implemented yet.");
+  const handleDemoLogin = async (role: "fan" | "admin") => {
+    if (demoLoadingRole) return;
+    setDemoLoadingRole(role);
+    try {
+      const { data } = await api.post<{ user: { name: string; role: "fan" | "admin" } }>(
+        "/auth/demo",
+        { role },
+      );
+      showSuccess(`Signed in as ${data.user.name}!`);
+      navigate(data.user.role === "admin" ? "/admin" : "/dashboard");
+    } catch (err) {
+      showError(getApiErrorMessage(err, "Failed to sign in to demo account."));
+    } finally {
+      setDemoLoadingRole(null);
+    }
   };
 
   return (
@@ -141,14 +154,31 @@ export default function Login() {
                 Sign in to Krikbuzz Live to join match rooms &amp; predictions.
               </p>
             </div>
-            <button
-              type="button"
-              onClick={handleGoogleClick}
-              className="min-h-11 w-full rounded-xl border border-[#E5E7EB] bg-white px-4 py-2.5 text-sm font-semibold text-[#111827] shadow-sm inline-flex items-center justify-center gap-3 hover:border-[#CBD5E1] hover:bg-[#F9FAFB] transition-colors cursor-pointer"
-            >
-              <GoogleIcon />
-              Continue with Google
-            </button>
+            <div className="space-y-2">
+              <p className="text-center text-[11px] font-bold uppercase tracking-[0.14em] text-[#6B7280]">
+                Quick Demo Access
+              </p>
+              <div className="grid grid-cols-2 gap-2.5">
+                <button
+                  type="button"
+                  disabled={demoLoadingRole !== null || loading}
+                  onClick={() => void handleDemoLogin("fan")}
+                  className="min-h-11 w-full rounded-xl border border-[#BFDBFE] bg-[#EFF6FF] px-3 py-2.5 text-sm font-bold text-[#1D4ED8] inline-flex items-center justify-center gap-2 hover:bg-[#DBEAFE] transition-colors disabled:opacity-60 cursor-pointer"
+                >
+                  <UserIcon className="h-4 w-4" strokeWidth={2.25} />
+                  {demoLoadingRole === "fan" ? "Signing in..." : "Fan Demo"}
+                </button>
+                <button
+                  type="button"
+                  disabled={demoLoadingRole !== null || loading}
+                  onClick={() => void handleDemoLogin("admin")}
+                  className="min-h-11 w-full rounded-xl border border-[#111827] bg-[#111827] px-3 py-2.5 text-sm font-bold text-white inline-flex items-center justify-center gap-2 hover:bg-[#1F2937] transition-colors disabled:opacity-60 cursor-pointer"
+                >
+                  <ShieldCheck className="h-4 w-4" strokeWidth={2.25} />
+                  {demoLoadingRole === "admin" ? "Signing in..." : "Admin Demo"}
+                </button>
+              </div>
+            </div>
             <div className="my-4 flex items-center gap-3">
               <span className="h-px flex-1 bg-[#E5E7EB]" />
               <span className="text-[11px] font-bold uppercase tracking-[0.14em] text-[#6B7280]">
