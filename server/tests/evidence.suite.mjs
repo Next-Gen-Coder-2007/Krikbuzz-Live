@@ -124,6 +124,21 @@ try {
   }
 
   assert.ok(trackedSeqs.length >= TARGET_LIVE_BALLS, `Expected ${TARGET_LIVE_BALLS} full 50-client live balls`);
+  for (let i = 1; i < trackedSeqs.length; i += 1) {
+    assert.equal(
+      trackedSeqs[i],
+      trackedSeqs[i - 1] + 1,
+      `Tracked live deliveries must be strictly consecutive (got ${trackedSeqs[i - 1]} -> ${trackedSeqs[i]})`,
+    );
+  }
+  for (let cIdx = 0; cIdx < states.length; cIdx += 1) {
+    for (const seq of trackedSeqs) {
+      assert.ok(
+        states[cIdx].seenLive.has(seq),
+        `Client ${cIdx} missed tracked live sequence ${seq}`,
+      );
+    }
+  }
 
   const allSpreads = [];
   const allServerToClient = [];
@@ -165,12 +180,27 @@ try {
   assert.equal(totalDuplicates, 0, "Expected 0 duplicates");
   assert.equal(totalOutOfOrder, 0, "Expected 0 out-of-order deliveries");
 
-  // Reconnect mid-match test: disconnect client 0, wait for 1+ more ball, reconnect at lastSeq
-  const reconnectFrom = trackedSeqs[0] - 1 >= 0 ? trackedSeqs[0] - 1 : 0;
+  // Genuine mid-match disconnect & reconnect test:
+  // 1. Actually close client 0's socket and record its last processed sequence.
+  const disconnectedLastSeq = states[0].lastSeq;
+  sockets[0].close();
+  // 2. Wait for at least 3 new live deliveries to occur on client 1 while client 0 is disconnected.
+  const missedTargetSeq = disconnectedLastSeq + 3;
+  const waitMissedStart = Date.now();
+  while (Date.now() - waitMissedStart < 25_000 && states[1].lastSeq < missedTargetSeq) {
+    await new Promise((r) => setTimeout(r, 150));
+  }
+  assert.ok(
+    states[1].lastSeq >= missedTargetSeq,
+    `Expected at least 3 new deliveries while client 0 was disconnected (from ${disconnectedLastSeq}, saw ${states[1].lastSeq})`,
+  );
+
+  // 3. Reconnect client 0 at its last successfully processed sequence and assert exact contiguous replay.
+  const reconnectFrom = disconnectedLastSeq;
   const replayedSeqs = [];
   const snapAfter = await new Promise((resolveDone, rejectDone) => {
     const ws = new WebSocket(`${wsUrl}&since=${reconnectFrom}`);
-    const timer = setTimeout(() => rejectDone(new Error("Reconnect replay timeout")), 10_000);
+    const timer = setTimeout(() => rejectDone(new Error("Reconnect replay timeout")), 15_000);
     ws.on("message", (raw) => {
       const m = JSON.parse(String(raw));
       if (m.type === "ball" && m.replayed && typeof m.seq === "number") {
@@ -187,9 +217,10 @@ try {
   const expectedReplay = [];
   for (let s = reconnectFrom + 1; s <= snapAfter; s += 1) expectedReplay.push(s);
   const replayContiguous =
+    replayedSeqs.length >= 3 &&
     replayedSeqs.length === expectedReplay.length &&
     replayedSeqs.every((v, i) => v === expectedReplay[i]);
-  assert.equal(replayContiguous, true, "Reconnect replay must be strictly contiguous");
+  assert.equal(replayContiguous, true, "Reconnect replay must be strictly contiguous with >= 3 missed balls");
 
   for (const ws of sockets) {
     try {
@@ -288,16 +319,19 @@ try {
       missingSeqCount: perBall.reduce((sum, b) => sum + (b.expected - b.delivered), 0),
     },
     midMatchReconnectReplay: {
+      clientActuallyDisconnected: true,
       since: reconnectFrom,
       snapSeq: snapAfter,
       replayedCount: replayedSeqs.length,
       contiguous: replayContiguous,
       duplicates: replayedSeqs.length - new Set(replayedSeqs).size,
     },
-    redisDisconnectFailClosed: {
+    redisUninitializedFailClosed: {
+      initializedBeforeDisconnect: false,
       acquireReturned: acquireDown,
       renewReturned: renewDown,
       failedClosed: !acquireDown && !renewDown,
+      note: "Verifies an uninitialized Redis client fails closed when REDIS_URL is configured.",
     },
     duplicateBallRace: {
       insertedOk,

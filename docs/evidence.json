@@ -1,5 +1,5 @@
 {
-  "recordedAt": "2026-12-26T12:27:25.137Z",
+  "recordedAt": "2026-12-26T12:34:25.366Z",
   "nodeVersion": "v22.23.2",
   "status": "PASS",
   "serverReadiness": {
@@ -10,153 +10,85 @@
   "ws50Simultaneous": {
     "clients": 50,
     "snapshotsReceived": 50,
-    "snapshotElapsedMs": 6702,
+    "snapshotElapsedMs": 4430,
     "trackedLiveBalls": [
       {
-        "seq": 22,
-        "delivered": 50,
-        "expected": 50,
-        "fanOutSpreadMs": {
-          "p50": 1.96,
-          "p95": 3.41,
-          "p99": 3.53,
-          "max": 3.53
-        },
-        "serverToClientLatencyMs": {
-          "p50": 3,
-          "p95": 4,
-          "p99": 5,
-          "max": 5
-        }
-      },
-      {
-        "seq": 23,
-        "delivered": 50,
-        "expected": 50,
-        "fanOutSpreadMs": {
-          "p50": 2.09,
-          "p95": 3.85,
-          "p99": 3.99,
-          "max": 3.99
-        },
-        "serverToClientLatencyMs": {
-          "p50": 3,
-          "p95": 5,
-          "p99": 5,
-          "max": 5
-        }
-      },
-      {
-        "seq": 24,
-        "delivered": 50,
-        "expected": 50,
-        "fanOutSpreadMs": {
-          "p50": 1.9,
-          "p95": 3.51,
-          "p99": 3.64,
-          "max": 3.64
-        },
-        "serverToClientLatencyMs": {
-          "p50": 3,
-          "p95": 5,
-          "p99": 5,
-          "max": 5
-        }
-      },
-      {
-        "seq": 25,
-        "delivered": 50,
-        "expected": 50,
-        "fanOutSpreadMs": {
-          "p50": 1.98,
-          "p95": 3.54,
-          "p99": 3.68,
-          "max": 3.68
-        },
-        "serverToClientLatencyMs": {
-          "p50": 3,
-          "p95": 4,
-          "p99": 5,
-          "max": 5
-        }
-      },
-      {
-        "seq": 26,
+        "seq": 92,
         "delivered": 50,
         "expected": 50,
         "fanOutSpreadMs": {
           "p50": 1.64,
-          "p95": 2.79,
-          "p99": 2.86,
-          "max": 2.86
+          "p95": 2.95,
+          "p99": 3.06,
+          "max": 3.06
         },
         "serverToClientLatencyMs": {
-          "p50": 3,
+          "p50": 2,
+          "p95": 3,
+          "p99": 3,
+          "max": 3
+        }
+      },
+      {
+        "seq": 93,
+        "delivered": 50,
+        "expected": 50,
+        "fanOutSpreadMs": {
+          "p50": 0.93,
+          "p95": 1.42,
+          "p99": 1.47,
+          "max": 1.47
+        },
+        "serverToClientLatencyMs": {
+          "p50": 1,
+          "p95": 1,
+          "p99": 1,
+          "max": 1
+        }
+      },
+      {
+        "seq": 94,
+        "delivered": 50,
+        "expected": 50,
+        "fanOutSpreadMs": {
+          "p50": 2.1,
+          "p95": 3.9,
+          "p99": 4.04,
+          "max": 4.04
+        },
+        "serverToClientLatencyMs": {
+          "p50": 2,
           "p95": 4,
           "p99": 4,
           "max": 4
         }
       },
       {
-        "seq": 27,
+        "seq": 95,
+        "delivered": 50,
+        "expected": 50,
+        "fanOutSpreadMs": {
+          "p50": 1.66,
+          "p95": 2.91,
+          "p99": 3.01,
+          "max": 3.01
+        },
+        "serverToClientLatencyMs": {
+          "p50": 2,
+          "p95": 3,
+          "p99": 3,
+          "max": 3
+        }
+      },
+      {
+        "seq": 96,
         "delivered": 50,
         "expected": 50,
         "fanOutSpreadMs": {
           "p50": 1.95,
-          "p95": 3.33,
-          "p99": 3.45,
-          "max": 3.45
-        },
-        "serverToClientLatencyMs": {
-          "p50": 3,
-          "p95": 5,
-          "p99": 5,
-          "max": 5
-        }
-      },
-      {
-        "seq": 28,
-        "delivered": 50,
-        "expected": 50,
-        "fanOutSpreadMs": {
-          "p50": 1.56,
-          "p95": 2.25,
-          "p99": 2.31,
-          "max": 2.31
-        },
-        "serverToClientLatencyMs": {
-          "p50": 2,
-          "p95": 3,
-          "p99": 3,
-          "max": 3
-        }
-      },
-      {
-        "seq": 29,
-        "delivered": 50,
-        "expected": 50,
-        "fanOutSpreadMs": {
-          "p50": 1.32,
-          "p95": 2.43,
-          "p99": 2.53,
-          "max": 2.53
-        },
-        "serverToClientLatencyMs": {
-          "p50": 2,
-          "p95": 3,
-          "p99": 3,
-          "max": 3
-        }
-      },
-      {
-        "seq": 30,
-        "delivered": 50,
-        "expected": 50,
-        "fanOutSpreadMs": {
-          "p50": 1.43,
-          "p95": 2.75,
-          "p99": 2.84,
-          "max": 2.84
+          "p95": 3.57,
+          "p99": 3.76,
+          "max": 3.76
         },
         "serverToClientLatencyMs": {
           "p50": 2,
@@ -166,34 +98,102 @@
         }
       },
       {
-        "seq": 31,
+        "seq": 97,
         "delivered": 50,
         "expected": 50,
         "fanOutSpreadMs": {
-          "p50": 1.47,
-          "p95": 2.71,
-          "p99": 2.82,
-          "max": 2.82
+          "p50": 1.9,
+          "p95": 3.62,
+          "p99": 3.79,
+          "max": 3.79
         },
         "serverToClientLatencyMs": {
-          "p50": 3,
-          "p95": 4,
+          "p50": 2,
+          "p95": 3,
           "p99": 4,
           "max": 4
+        }
+      },
+      {
+        "seq": 98,
+        "delivered": 50,
+        "expected": 50,
+        "fanOutSpreadMs": {
+          "p50": 3.4,
+          "p95": 5.54,
+          "p99": 5.7,
+          "max": 5.7
+        },
+        "serverToClientLatencyMs": {
+          "p50": 4,
+          "p95": 6,
+          "p99": 6,
+          "max": 6
+        }
+      },
+      {
+        "seq": 99,
+        "delivered": 50,
+        "expected": 50,
+        "fanOutSpreadMs": {
+          "p50": 1.76,
+          "p95": 3.22,
+          "p99": 3.34,
+          "max": 3.34
+        },
+        "serverToClientLatencyMs": {
+          "p50": 2,
+          "p95": 3,
+          "p99": 3,
+          "max": 3
+        }
+      },
+      {
+        "seq": 100,
+        "delivered": 50,
+        "expected": 50,
+        "fanOutSpreadMs": {
+          "p50": 1.95,
+          "p95": 3.71,
+          "p99": 3.83,
+          "max": 3.83
+        },
+        "serverToClientLatencyMs": {
+          "p50": 2,
+          "p95": 3,
+          "p99": 3,
+          "max": 3
+        }
+      },
+      {
+        "seq": 101,
+        "delivered": 50,
+        "expected": 50,
+        "fanOutSpreadMs": {
+          "p50": 1.67,
+          "p95": 2.94,
+          "p99": 3.05,
+          "max": 3.05
+        },
+        "serverToClientLatencyMs": {
+          "p50": 2,
+          "p95": 3,
+          "p99": 3,
+          "max": 3
         }
       }
     ],
     "aggregateFanOutSpreadMs": {
-      "p50": 1.67,
-      "p95": 3.37,
-      "p99": 3.72,
-      "max": 3.99
+      "p50": 1.72,
+      "p95": 3.83,
+      "p99": 5.41,
+      "max": 5.7
     },
     "aggregateServerToClientLatencyMs": {
-      "p50": 3,
+      "p50": 2,
       "p95": 4,
-      "p99": 5,
-      "max": 5
+      "p99": 6,
+      "max": 6
     },
     "totalDuplicates": 0,
     "totalOutOfOrder": 0,
@@ -201,16 +201,19 @@
     "missingSeqCount": 0
   },
   "midMatchReconnectReplay": {
-    "since": 21,
-    "snapSeq": 31,
-    "replayedCount": 10,
+    "clientActuallyDisconnected": true,
+    "since": 101,
+    "snapSeq": 104,
+    "replayedCount": 3,
     "contiguous": true,
     "duplicates": 0
   },
-  "redisDisconnectFailClosed": {
+  "redisUninitializedFailClosed": {
+    "initializedBeforeDisconnect": false,
     "acquireReturned": false,
     "renewReturned": false,
-    "failedClosed": true
+    "failedClosed": true,
+    "note": "Verifies an uninitialized Redis client fails closed when REDIS_URL is configured."
   },
   "duplicateBallRace": {
     "insertedOk": 1,

@@ -151,14 +151,15 @@ Executed against the live Krikbuzz Live server (`http://localhost:5000`), MongoD
 - **No silent commentary drops:** `BALL_COMMENTARY` retries twice (`attempts: 2`, exponential backoff); stale jobs (`>12s`) skip Gemini and immediately persist deterministic template commentary.
 
 ### Live Gemini AI Grounded Evaluation Dataset (`node tests/ai.eval.mjs`) — PASS
-Executed live with `geminiCommentaryEnabled: true` against `matchId: 6b2d1f95814ba95acf327892` (`England vs Afghanistan`, `256` balls):
+Executed live on `2026-12-26` against `matchId: 6b2d1f95814ba95acf327892` (expected facts derived dynamically from stored scorecard: score `203/3`, top batter `I. Zadran (116)`, top bowler `R. Khan (2)`):
 
 | Endpoint / Feature | Prompt | `generatedBy` | Latency | Grounded Output |
 |---|---|---|---|---|
-| **Ask the Match** | `"What is the current or final score?"` | **`gemini`** | **`2,165 ms`** | `"The match is completed with Afghanistan winning by 7 wickets, after scoring 203/3 in 19.3 overs in the second innings following the first innings score of 197/4 in 20.0 overs."` |
-| **Ask the Match** | `"Who is the top run scorer?"` | **`gemini`** | **`1,251 ms`** | `"I cannot determine that from the available match data."` *(honest abstention — zero hallucination)* |
-| **Ask the Match** | `"Who took the most wickets?"` | **`gemini`** | **`1,407 ms`** | `"R. Khan took the most wickets with 2 wickets for 28 runs in 4.0 overs."` |
-| **Innings 1 Summary** | Innings 1 (`England`, `197/4` in `20.0 ov`) | **`gemini`** | **`1,572 ms`** | `"England finished their innings at 197/4 in 20.0 overs at a run rate of 9.85, posting a strong total with aggressive pacing."` (`3` highlights) |
+| **Ask the Match** | `"What is the current or final score?"` | **`gemini`** | **`1,966 ms`** | `"Afghanistan won by 7 wickets with innings scores of 197/4 in 20.0 overs and 203/3 in 19.3 overs."` |
+| **Ask the Match** | `"Who is the top run scorer?"` | **`gemini`** | **`1,020 ms`** | `"The top run scorer is I. Zadran with 116 runs."` |
+| **Ask the Match** | `"Who took the most wickets?"` | **`fallback`** *(transient Gemini `503 UNAVAILABLE`)* | **`4,303 ms`** | `"R. Khan has taken the most wickets with 2 wickets for 28 runs in 4.0 overs."` |
+| **Ask the Match** | `"What is the stadium ticket price in rupees?"` | **`fallback`** | **`1 ms`** | Refused: `"I can only answer verified stats from this match right now..."` |
+| **Innings 1 Summary** | Innings 1 (`matchId: 6b2d1f95814ba95acf327892`) | **`gemini`** | **`4,049 ms`** | `3` grounded highlights, max **`73` chars** (`<= 110` limit) |
 
 ### Concurrent Prediction Locking & Multi-User Leaderboard Proof (`node tests/prediction.concurrency.mjs`) — PASS
 Executed with live MongoDB Atlas replica-set transactions (all temporary test users/locks/predictions cleaned up in `finally`):

@@ -9,7 +9,7 @@ Built for mobile-first live cricket: scores fan out to every connected fan in mi
 ## Highlights
 
 - **Always-Live `demo` Match:** Auto-seeds teams/players and loops continuously with a delivery every 2–3 seconds, protected by a fail-closed Redis leader lease so multi-instance deployments never duplicate balls.
-- **Sub-Second Fan-Out & Exact Replay:** Native WebSocket hub (`/ws?matchId=<id>&since=<seq>`) backed by Redis Pub/Sub and MongoDB unique `(matchId, sequence)` replay — verified locally with **50 simultaneous clients × 10 consecutive deliveries (`seq 22–31`)**: **`100%` delivery (`500/500`)**, true server-to-client latency **`p50: 3 ms` / `p95: 4 ms` / `max: 5 ms`** (`emittedAtMs`), fan-out spread **`p95: 3.37 ms`**, `0` duplicates, `0` out-of-order, `0` missing.
+- **Sub-Second Fan-Out & Exact Replay:** Native WebSocket hub (`/ws?matchId=<id>&since=<seq>`) backed by Redis Pub/Sub and MongoDB unique `(matchId, sequence)` replay — verified locally with **50 simultaneous clients × 10 strictly consecutive deliveries (`seq 92–101`)**: **`100%` delivery (`500/500`)**, true server-to-client latency **`p50: 2 ms` / `p95: 4 ms` / `max: 6 ms`** (`emittedAtMs`), fan-out spread **`p95: 3.83 ms`**, `0` duplicates, `0` out-of-order, `0` missing.
 - **Atomic Prediction Arena:** `OverLock` prevents late predictions the instant an over begins; unique compound index prevents double predictions; auto-scores `10` (exact bucket) / `3` (adjacent bucket) and updates the live leaderboard.
 - **4-Queue Async Pipeline (BullMQ + Redis):** Dedicated workers for `krikbuzz-commentary`, `krikbuzz-audio`, `krikbuzz-match-summary`, and `krikbuzz-push`, with deterministic job-ID deduplication, retries, and graceful in-memory fallback.
 - **Grounded AI + Voice + Bonus Features:** One-line commentary, Ask the Match (text + voice), 3-highlight innings summaries, AI chat moderation (HTTP `422`), Web Push wicket alerts, and offline-capable PWA scorecard.
@@ -144,9 +144,9 @@ Verified evidence recorded in [docs/evidence.json](docs/evidence.json) and [docs
 | **Unit & Security Suite (`npm test`)** | `21/21` passed (self-contained, no external DB/Redis) |
 | **Two-Instance Integration (`npm run test:integration`)** | `1/1` passed (separate CI job with MongoDB `rs0` + Redis) |
 | **Combined Suite (`npm run test:all`)** | `22/22` passed |
-| **50 Simultaneous WS Clients × 10 Consecutive Balls (`seq 22–31`, localhost)** | `100%` delivered (`500/500`) · **server-to-client latency** (`emittedAtMs`): p50 `3 ms` · p95 `4 ms` · p99 `5 ms` · max `5 ms` · **fan-out spread**: p50 `1.67 ms` · p95 `3.37 ms` · max `3.99 ms` · `0` duplicates · `0` out-of-order · `0` missing |
-| **Mid-Match Reconnect Replay (`since=21` → `snapSeq=31`)** | Contiguous replay (`10` balls: `22..31`), `0` duplicates |
-| **Redis Disconnect Fail-Closed** | `acquireReturned: false`, `renewReturned: false` |
+| **50 Simultaneous WS Clients × 10 Consecutive Balls (`seq 92–101`, localhost)** | `100%` delivered (`500/500`) · **server-to-client latency** (`emittedAtMs`): p50 `2 ms` · p95 `4 ms` · p99 `6 ms` · max `6 ms` · **fan-out spread**: p50 `1.72 ms` · p95 `3.83 ms` · max `5.7 ms` · `0` duplicates · `0` out-of-order · `0` missing |
+| **Mid-Match Disconnect & Replay (`since=101` → `snapSeq=104`)** | Client 0 closed, 3 live balls arrived, reconnected: **`3` contiguous balls (`102..104`)**, `0` duplicates |
+| **Redis Uninitialized Client Fail-Closed** | `acquireReturned: false`, `renewReturned: false` *(tests uninitialized client; live Redis outage test requires stopping Redis)* |
 | **Concurrent Duplicate Ball Race** | `1` inserted, `1` rejected with MongoDB `E11000` |
 | **Two-Instance Pub/Sub Test** | Only one simulator owns the Redis lease; fans on both instances receive identical ball sequences |
 

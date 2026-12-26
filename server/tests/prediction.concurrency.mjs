@@ -15,6 +15,10 @@ import {
   calculatePredictionPoints,
   getBucketForRuns,
   getLeaderboard,
+  handleBallCommittedForPredictions,
+  lockPredictionsForOver,
+  scorePredictionsForOver,
+  submitPrediction,
 } from "../dist/services/prediction.service.js";
 
 await mongoose.connect(process.env.MONGODB_URI);
