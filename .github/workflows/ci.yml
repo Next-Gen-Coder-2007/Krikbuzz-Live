@@ -1,0 +1,84 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  server:
+    name: Server Build & Tests
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: server
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: server/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: TypeScript build
+        run: npm run build
+
+      - name: Run unit tests (no external DB/Redis required)
+        run: node --test tests/moderation.fallback.test.mjs tests/prediction.scoring.test.mjs tests/redis.lock.test.mjs tests/scoring.engine.test.mjs
+
+  client:
+    name: Client Build & Lint
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: client
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: client/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: TypeScript & Vite production build
+        run: npm run build
+
+  secret-scan:
+    name: Secret Hygiene Check
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout full history
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Fail if any .env file is tracked
+        run: |
+          TRACKED=$(git ls-files | grep -E '(^|/)\.env($|\.)' | grep -v '\.env\.example$' || true)
+          if [ -n "$TRACKED" ]; then
+            echo "ERROR: Tracked env file(s) found:"
+            echo "$TRACKED"
+            exit 1
+          fi
+          echo "OK: No real .env files tracked."
+
+      - name: Scan git history for common secret prefixes
+        run: |
+          if git log --all -p | grep -E '^\+.*(AIza[0-9A-Za-z_-]{20,}|sk_[a-f0-9]{24,}|ghp_[0-9A-Za-z]{20,}|-----BEGIN (RSA|EC|OPENSSH) PRIVATE KEY-----)' >/dev/null; then
+            echo "ERROR: Potential secret detected in git history."
+            exit 1
+          fi
+          echo "OK: No high-confidence secret patterns found in git history."

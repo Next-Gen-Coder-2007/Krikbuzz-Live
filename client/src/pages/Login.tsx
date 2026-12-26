@@ -12,6 +12,8 @@ export default function Login() {
   const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
   const [demoLoadingRole, setDemoLoadingRole] = useState<"fan" | "admin" | null>(null);
+  const [showAdminKeyPrompt, setShowAdminKeyPrompt] = useState(false);
+  const [adminDemoKey, setAdminDemoKey] = useState("");
   const navigate = useNavigate();
   const { showError, showSuccess, showInfo } = useMessage();
 
@@ -41,15 +43,21 @@ export default function Login() {
     }
   };
 
-  const handleDemoLogin = async (role: "fan" | "admin") => {
+  const handleDemoLogin = async (role: "fan" | "admin", adminKey?: string) => {
     if (demoLoadingRole) return;
+    if (role === "admin" && !showAdminKeyPrompt) {
+      setShowAdminKeyPrompt(true);
+      return;
+    }
     setDemoLoadingRole(role);
     try {
       const { data } = await api.post<{
         token: string;
         user: { name: string; role: "fan" | "admin" };
-      }>("/auth/demo", { role });
+      }>("/auth/demo", role === "admin" ? { role, adminKey: adminKey?.trim() || undefined } : { role });
       setClientTokenCookie(data.token);
+      setShowAdminKeyPrompt(false);
+      setAdminDemoKey("");
       showSuccess(`Signed in as ${data.user.name}!`);
       navigate(data.user.role === "admin" ? "/admin" : "/dashboard");
     } catch (err) {
@@ -181,6 +189,31 @@ export default function Login() {
                   {demoLoadingRole === "admin" ? "Signing in..." : "Admin Demo"}
                 </button>
               </div>
+              {showAdminKeyPrompt && (
+                <div className="rounded-xl border border-[#E5E7EB] bg-[#F9FAFB] p-3 space-y-2">
+                  <label htmlFor="admin-demo-key" className="block text-[11px] font-bold uppercase tracking-wider text-[#374151]">
+                    Evaluator Admin Access Key
+                  </label>
+                  <div className="flex gap-2">
+                    <input
+                      id="admin-demo-key"
+                      type="password"
+                      value={adminDemoKey}
+                      onChange={(e) => setAdminDemoKey(e.target.value)}
+                      placeholder="Enter access key"
+                      className="min-h-9 flex-1 rounded-lg border border-[#D1D5DB] bg-white px-3 text-xs text-[#111827] outline-none focus:border-[#111827]"
+                    />
+                    <button
+                      type="button"
+                      disabled={demoLoadingRole !== null}
+                      onClick={() => void handleDemoLogin("admin", adminDemoKey)}
+                      className="min-h-9 rounded-lg bg-[#111827] px-3 text-xs font-bold text-white hover:bg-[#1F2937] disabled:opacity-60 cursor-pointer"
+                    >
+                      Continue
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
             <div className="my-4 flex items-center gap-3">
               <span className="h-px flex-1 bg-[#E5E7EB]" />

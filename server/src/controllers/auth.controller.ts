@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { randomBytes, timingSafeEqual } from "node:crypto";
 import type { RequestHandler } from "express";
 import bcrypt from "bcryptjs";
 import { z } from "zod";
@@ -156,7 +156,22 @@ export const logout: RequestHandler = async (req, res) => {
 
 const demoLoginSchema = z.object({
   role: z.enum(["fan", "admin"]),
+  adminKey: z.string().max(256).optional(),
 });
+
+function isDemoAdminAuthorized(providedKey: string | undefined): boolean {
+  const configuredKey = process.env.DEMO_ADMIN_ACCESS_KEY?.trim();
+  if (configuredKey) {
+    if (!providedKey) return false;
+    const a = Buffer.from(providedKey);
+    const b = Buffer.from(configuredKey);
+    return a.length === b.length && timingSafeEqual(a, b);
+  }
+  return (
+    process.env.NODE_ENV !== "production" &&
+    process.env.ENABLE_DEMO_ADMIN_LOGIN?.trim().toLowerCase() === "true"
+  );
+}
 
 export const demoLogin: RequestHandler = async (req, res) => {
   const parsed = demoLoginSchema.safeParse(req.body);
@@ -165,7 +180,21 @@ export const demoLogin: RequestHandler = async (req, res) => {
     return;
   }
 
-  const { role } = parsed.data;
+  const { role, adminKey } = parsed.data;
+  if (role === "admin") {
+    const headerKey =
+      typeof req.headers["x-demo-admin-key"] === "string"
+        ? req.headers["x-demo-admin-key"].trim()
+        : undefined;
+    if (!isDemoAdminAuthorized(adminKey?.trim() || headerKey)) {
+      res.status(403).json({
+        error:
+          "Public admin demo access is disabled. Provide a valid admin access key or sign in with POST /api/auth/login.",
+      });
+      return;
+    }
+  }
+
   const demoEmail = role === "admin" ? "demo.admin@krikbuzz.live" : "demo.fan@krikbuzz.live";
   const demoName = role === "admin" ? "Demo Admin" : "Demo Fan";
 
