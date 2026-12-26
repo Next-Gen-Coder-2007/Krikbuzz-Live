@@ -318,8 +318,18 @@ async function processCommentaryJob(
     eventSequence: ctx.eventSequence,
     type: ctx.type,
   }).lean();
-  // Skip only if already enhanced by Gemini (or if Gemini is disabled/skipped and fallback already exists)
+  // Skip Gemini enhancement only if already enhanced by Gemini (or if Gemini is disabled/skipped).
+  // When Gemini is off and a fallback doc already exists, still broadcast it live if not yet broadcast.
   if (existing && (existing.generatedBy === "gemini" || forceFallback || !isGeminiConfigured())) {
+    if (existing.generatedBy === "fallback") {
+      const formattedExisting = formatCommentary(
+        existing as unknown as Record<string, unknown> & { _id: mongoose.Types.ObjectId },
+      );
+      broadcastCommentaryGenerated(
+        ctx.matchId,
+        formattedExisting as unknown as { eventSequence: number } & Record<string, unknown>,
+      );
+    }
     return;
   }
 
