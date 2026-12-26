@@ -10,7 +10,7 @@ import {
 
 const router = Router();
 
-router.get("/", requireAuth, listMatches);
+router.get("/", listMatches);
 router.get("/:id", requireAuth, getMatchById);
 
 router.post("/", requireAuth, requireAdmin, createMatch);

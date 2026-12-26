@@ -11,9 +11,9 @@ const router = Router();
 // Mounted at /api/matches
 router.get("/:matchId/predictions", requireAuth, getMatchPredictions);
 router.post("/:matchId/predictions", requireAuth, createMatchPrediction);
-router.get("/:matchId/leaderboard", requireAuth, getPredictionLeaderboard);
+router.get("/:matchId/leaderboard", getPredictionLeaderboard);
 
 export const leaderboardRouter = Router();
-leaderboardRouter.get("/leaderboard", requireAuth, getPredictionLeaderboard);
+leaderboardRouter.get("/leaderboard", getPredictionLeaderboard);
 
 export default router;

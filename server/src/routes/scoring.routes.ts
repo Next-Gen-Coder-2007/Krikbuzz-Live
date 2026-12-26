@@ -17,7 +17,7 @@ const router = Router();
 // Authenticated read routes (fans + admins)
 router.get("/:matchId/innings", requireAuth, listMatchInnings);
 router.get("/:matchId/innings/:inningsNumber", requireAuth, getMatchInnings);
-router.get("/:matchId/balls", requireAuth, getMatchBallHistory);
+router.get("/:matchId/balls", getMatchBallHistory);
 router.get("/:matchId/scorecard", requireAuth, getMatchScorecard);
 
 // Admin-only scoring mutations
