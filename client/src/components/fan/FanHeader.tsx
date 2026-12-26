@@ -1,4 +1,6 @@
-import { Menu, RefreshCw, Search } from "lucide-react";
+import { Bell, BellOff, Menu, RefreshCw, Search } from "lucide-react";
+import { usePushNotifications } from "../../hooks/usePushNotifications.ts";
+import { useMessage } from "../../context/MessageContext.tsx";
 
 interface FanHeaderProps {
   liveCount: number;
@@ -25,6 +27,14 @@ export default function FanHeader({
   userName,
   onOpenProfile,
 }: FanHeaderProps) {
+  const push = usePushNotifications();
+  const { showSuccess, showError } = useMessage();
+
+  const handleTogglePush = async () => {
+    const res = await push.toggle();
+    if (res.ok) showSuccess(res.message);
+    else showError(res.message);
+  };
   const pillStyle =
     matchStatus === "live" && wsConnected
       ? "bg-[#16A34A] text-white"
@@ -81,6 +91,27 @@ export default function FanHeader({
             className="h-9 w-48 rounded-full border border-[#E2E8F0] bg-[#F1F5FB] pl-8 pr-3 text-xs font-medium text-[#111827] placeholder:text-[#64748B] focus:border-[#2563EB] focus:bg-white focus:outline-none md:w-60"
           />
         </div>
+
+        {push.supported && (
+          <button
+            type="button"
+            disabled={push.busy}
+            onClick={() => void handleTogglePush()}
+            aria-label={push.subscribed ? "Disable wicket push alerts" : "Enable wicket push alerts"}
+            title={push.subscribed ? "Wicket alerts ON — click to disable" : "Enable wicket push alerts"}
+            className={`inline-flex h-9 w-9 items-center justify-center rounded-full border transition-colors cursor-pointer disabled:opacity-50 ${
+              push.subscribed
+                ? "border-[#2563EB] bg-[#EFF6FF] text-[#2563EB]"
+                : "border-[#E2E8F0] bg-[#F8FAFC] text-[#475569] hover:bg-[#EFF6FF] hover:text-[#2563EB]"
+            }`}
+          >
+            {push.subscribed ? (
+              <Bell className="h-4 w-4" strokeWidth={2.25} />
+            ) : (
+              <BellOff className="h-4 w-4" strokeWidth={2} />
+            )}
+          </button>
+        )}
 
         <button
           type="button"

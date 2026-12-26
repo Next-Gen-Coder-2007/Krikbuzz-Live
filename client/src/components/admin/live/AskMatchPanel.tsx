@@ -260,7 +260,7 @@ export default function AskMatchPanel({ matchId }: AskMatchPanelProps) {
     el.scrollTop = el.scrollHeight;
   }, [messages.length, asking]);
 
-  const submitQuestion = async (rawQ: string) => {
+  const submitQuestion = async (rawQ: string, autoSpeak = false) => {
     const trimmed = rawQ.trim();
     if (!trimmed || asking) return;
     stopAudio();
@@ -288,6 +288,9 @@ export default function AskMatchPanel({ matchId }: AskMatchPanelProps) {
         time: nowLabel(),
       };
       setMessages((prev) => [...prev, aiMsg]);
+      if (autoSpeak && data.answer) {
+        void handleSpeakAnswer(aiMsg);
+      }
     } catch (err) {
       showError(getApiErrorMessage(err, "Failed to answer match question."));
     } finally {
@@ -314,7 +317,7 @@ export default function AskMatchPanel({ matchId }: AskMatchPanelProps) {
       rec.onresult = (event) => {
         const transcript = event.results?.[0]?.[0]?.transcript?.trim() ?? "";
         if (transcript) {
-          void submitQuestion(transcript);
+          void submitQuestion(transcript, true);
         }
       };
       rec.onerror = () => {

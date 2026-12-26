@@ -6,7 +6,16 @@ export const BULLMQ_QUEUE_NAMES = {
   commentary: "krikbuzz-commentary",
   audio: "krikbuzz-audio",
   matchSummary: "krikbuzz-match-summary",
+  push: "krikbuzz-push",
 } as const;
+
+export interface PushJobData {
+  eventId: string;
+  matchId: string;
+  title: string;
+  body: string;
+  url: string;
+}
 
 export interface CommentaryJobData {
   matchId: string;
@@ -50,6 +59,7 @@ let queueConnection: Redis | null = null;
 let commentaryQueue: Queue<CommentaryJobData> | null = null;
 let audioQueue: Queue<AudioJobData> | null = null;
 let matchSummaryQueue: Queue<MatchSummaryJobData> | null = null;
+let pushQueue: Queue<PushJobData> | null = null;
 let initialized = false;
 
 export function isBullMQEnabled(): boolean {
@@ -116,8 +126,28 @@ export function initBullMQQueues(): boolean {
       backoff: { type: "exponential", delay: 1500 },
     },
   });
+  pushQueue = new Queue<PushJobData>(BULLMQ_QUEUE_NAMES.push, {
+    connection: queueConnection,
+    defaultJobOptions: {
+      ...DEFAULT_JOB_OPTS,
+      attempts: 2,
+      backoff: { type: "exponential", delay: 1000 },
+    },
+  });
 
-  console.log("BullMQ queues initialized (commentary, audio, match-summary).");
+  console.log("BullMQ queues initialized (commentary, audio, match-summary, push).");
+  return true;
+}
+
+export async function enqueueBullMQPush(data: PushJobData): Promise<boolean> {
+  if (!initBullMQQueues() || !pushQueue) return false;
+  const jobId = `push__${data.eventId.replace(/:/g, "_")}`;
+  await pushQueue.add("WICKET_PUSH", data, {
+    jobId,
+    priority: 1,
+    attempts: 2,
+    backoff: { type: "exponential", delay: 1000 },
+  });
   return true;
 }
 
@@ -279,10 +309,11 @@ export async function getBullMQDetailedAnalytics() {
 }
 
 export async function closeBullMQQueues(): Promise<void> {
-  const queues = [commentaryQueue, audioQueue, matchSummaryQueue].filter(Boolean) as Queue[];
+  const queues = [commentaryQueue, audioQueue, matchSummaryQueue, pushQueue].filter(Boolean) as Queue[];
   commentaryQueue = null;
   audioQueue = null;
   matchSummaryQueue = null;
+  pushQueue = null;
   initialized = false;
 
   await Promise.allSettled(queues.map((q) => q.close()));

@@ -29,6 +29,7 @@ import {
   scheduleMatchResultWrapUp,
 } from "./commentary.service.js";
 import { handleBallCommittedForPredictions } from "./prediction.service.js";
+import { scheduleWicketPush } from "./push.service.js";
 import {
   acquireDistributedLock,
   releaseDistributedLock,
@@ -608,6 +609,7 @@ async function runTick(adminUserId: string): Promise<void> {
         state.pendingResetTicks = 0;
       }
       scheduleBallCommentary(matchId, result.ball, result.innings);
+      scheduleWicketPush(matchId, result.ball, result.innings);
       void handleBallCommittedForPredictions(matchId, result.ball);
       state.deliveriesGenerated += 1;
     }

@@ -8,16 +8,19 @@ import {
   type AudioJobData,
   type CommentaryJobData,
   type MatchSummaryJobData,
+  type PushJobData,
 } from "./bullmq.js";
 import {
   runBallCommentaryJob,
   runMatchResultWrapUpJob,
 } from "../services/commentary.service.js";
 import { runCommentaryAudioJob } from "../services/commentaryAudio.queue.js";
+import { runWicketPushJob } from "../services/push.service.js";
 
 let commentaryWorker: Worker<CommentaryJobData> | null = null;
 let audioWorker: Worker<AudioJobData> | null = null;
 let summaryWorker: Worker<MatchSummaryJobData> | null = null;
+let pushWorker: Worker<PushJobData> | null = null;
 let workerConnections: Redis[] = [];
 let workersStarted = false;
 let activeConcurrency = {
@@ -75,7 +78,8 @@ export function startBullMQWorkers(): boolean {
   const commConn = createBullMQConnection("worker-commentary");
   const audioConn = createBullMQConnection("worker-audio");
   const summaryConn = createBullMQConnection("worker-summary");
-  workerConnections = [commConn, audioConn, summaryConn];
+  const pushConn = createBullMQConnection("worker-push");
+  workerConnections = [commConn, audioConn, summaryConn, pushConn];
 
   commentaryWorker = new Worker<CommentaryJobData>(
     BULLMQ_QUEUE_NAMES.commentary,
@@ -103,9 +107,18 @@ export function startBullMQWorkers(): boolean {
     { connection: summaryConn, concurrency: summaryConcurrency },
   );
 
+  pushWorker = new Worker<PushJobData>(
+    BULLMQ_QUEUE_NAMES.push,
+    async (job) => {
+      await runWicketPushJob(job.data);
+    },
+    { connection: pushConn, concurrency: 2 },
+  );
+
   attachWorkerLogs("commentary", commentaryWorker);
   attachWorkerLogs("audio", audioWorker);
   attachWorkerLogs("match-summary", summaryWorker);
+  attachWorkerLogs("push", pushWorker);
 
   workersStarted = true;
   console.log(
@@ -115,10 +128,11 @@ export function startBullMQWorkers(): boolean {
 }
 
 export async function closeBullMQWorkers(): Promise<void> {
-  const workers = [commentaryWorker, audioWorker, summaryWorker].filter(Boolean) as Worker[];
+  const workers = [commentaryWorker, audioWorker, summaryWorker, pushWorker].filter(Boolean) as Worker[];
   commentaryWorker = null;
   audioWorker = null;
   summaryWorker = null;
+  pushWorker = null;
   workersStarted = false;
 
   await Promise.allSettled(workers.map((w) => w.close()));

@@ -21,6 +21,7 @@ import predictionRoutes, { leaderboardRouter } from "./routes/prediction.routes.
 import moderationRoutes, { matchChatRouter } from "./routes/moderation.routes.js";
 import settingsRoutes from "./routes/settings.routes.js";
 import simulatorRoutes, { matchSimulateRouter } from "./routes/simulator.routes.js";
+import pushRoutes from "./routes/push.routes.js";
 import { attachMatchWebSocket } from "./websocket/matchSocket.js";
 import { startDemoSimulator, stopDemoSimulator } from "./services/demoSimulator.service.js";
 import { getRuntimeSettings } from "./services/settings.service.js";
@@ -120,6 +121,7 @@ app.use("/api/matches", matchSimulateRouter);
 app.use("/api/predictions", leaderboardRouter);
 app.use("/api/moderation", moderationRoutes);
 app.use("/api/simulator", simulatorRoutes);
+app.use("/api/push", pushRoutes);
 
 app.use(errorHandler);
 
