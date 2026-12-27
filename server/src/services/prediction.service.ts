@@ -107,6 +107,22 @@ export async function submitPrediction(
         );
       }
 
+      const currentOver = Math.floor(innings.legalBalls / 6);
+      const currentOverHasBall = Boolean(
+        await Ball.exists({
+          matchId: matchObjectId,
+          inningsNumber: input.inningsNumber,
+          over: currentOver,
+        }).session(session),
+      );
+      const nextPredictableOver = currentOverHasBall ? currentOver + 1 : currentOver;
+      if (input.over > nextPredictableOver) {
+        throw new ScoringRuleError(
+          `Predictions are only open for the immediate next over (Over ${nextPredictableOver + 1}).`,
+          409,
+        );
+      }
+
       // Acquire a write lock on the shared OverLock document for (matchId, inningsNumber, over).
       // Because `recordDelivery()` also writes to this exact document, MongoDB serializes both
       // transactions via WriteConflict rather than letting a prediction race past the first ball.
