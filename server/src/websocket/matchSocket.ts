@@ -40,6 +40,63 @@ interface MatchClient {
 const rooms = new Map<string, Set<MatchClient>>();
 const matchCycles = new Map<string, string>();
 const lastSeenSeqByMatch = new Map<string, number>();
+
+// Single-flight coalesced snapshot caches (absorbs 10k+ simultaneous connect thundering herds)
+const SNAPSHOT_CACHE_TTL_MS = 1500;
+const latestSeqCache = new Map<string, { seq: number; expiresAt: number }>();
+const latestSeqInflight = new Map<string, Promise<number>>();
+const inningsListCache = new Map<string, { docs: unknown[]; expiresAt: number }>();
+const inningsListInflight = new Map<string, Promise<unknown[]>>();
+
+function invalidateSnapshotCache(matchId: string): void {
+  latestSeqCache.delete(matchId);
+  inningsListCache.delete(matchId);
+}
+
+async function getCachedLatestSequence(
+  matchId: string,
+  matchObjectId: mongoose.Types.ObjectId,
+): Promise<number> {
+  const cached = latestSeqCache.get(matchId);
+  if (cached && cached.expiresAt > Date.now()) return cached.seq;
+  const inflight = latestSeqInflight.get(matchId);
+  if (inflight) return inflight;
+
+  const p = Ball.findOne({ matchId: matchObjectId })
+    .sort({ sequence: -1 })
+    .select("sequence")
+    .lean()
+    .then((doc) => {
+      const seq = doc?.sequence ?? 0;
+      latestSeqCache.set(matchId, { seq, expiresAt: Date.now() + SNAPSHOT_CACHE_TTL_MS });
+      return seq;
+    })
+    .finally(() => latestSeqInflight.delete(matchId));
+
+  latestSeqInflight.set(matchId, p);
+  return p;
+}
+
+async function getCachedInningsList(
+  matchId: string,
+  matchObjectId: mongoose.Types.ObjectId,
+): Promise<unknown[]> {
+  const cached = inningsListCache.get(matchId);
+  if (cached && cached.expiresAt > Date.now()) return cached.docs;
+  const inflight = inningsListInflight.get(matchId);
+  if (inflight) return inflight;
+
+  const p = Innings.find({ matchId: matchObjectId })
+    .sort({ inningsNumber: 1 })
+    .then((docs) => {
+      inningsListCache.set(matchId, { docs, expiresAt: Date.now() + SNAPSHOT_CACHE_TTL_MS });
+      return docs;
+    })
+    .finally(() => inningsListInflight.delete(matchId));
+
+  inningsListInflight.set(matchId, p);
+  return p;
+}
 const remoteEventQueues = new Map<
   string,
   { processing: boolean; queue: RedisMatchEnvelope[] }
@@ -218,6 +275,7 @@ export function broadcastBallRecorded(
   innings: Record<string, unknown>,
 ): void {
   const cycleId = getMatchCycleId(matchId);
+  invalidateSnapshotCache(matchId);
   broadcastToMatch(
     matchId,
     {
@@ -630,12 +688,8 @@ export function attachMatchWebSocket(
       const matchObjectId = new mongoose.Types.ObjectId(matchId);
       const cycleId = getMatchCycleId(matchId);
 
-      // Step 3: Read historical events after the client's last sequence
-      const latestBall = await Ball.findOne({ matchId: matchObjectId })
-        .sort({ sequence: -1 })
-        .select("sequence")
-        .lean();
-      const latestSequence = latestBall?.sequence ?? 0;
+      // Step 3: Read latest sequence (single-flight cached to prevent thundering herd on 10k+ connects)
+      const latestSequence = await getCachedLatestSequence(matchId, matchObjectId);
 
       if (ws.readyState !== WebSocket.OPEN) return;
 
@@ -726,10 +780,11 @@ export function attachMatchWebSocket(
         }
       }
 
-      // Step 5: Send a consistent snapshot / synchronization marker
-      const inningsList = await Innings.find({ matchId: matchObjectId }).sort({
-        inningsNumber: 1,
-      });
+      // Step 5: Send a consistent snapshot / synchronization marker (single-flight cached)
+      const inningsList = (await getCachedInningsList(
+        matchId,
+        matchObjectId,
+      )) as Parameters<typeof formatInnings>[0][];
 
       if (ws.readyState !== WebSocket.OPEN) return;
 

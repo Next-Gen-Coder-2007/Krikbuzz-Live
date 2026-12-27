@@ -250,9 +250,39 @@ Spawned two real backend processes (`PORT=5011` and `PORT=5012`) with `INSTANCE_
 ### Real Concurrency Bug Caught & Fixed During Heavy Audit
 - **WebSocket Per-IP Cap TOCTOU Race (`server/src/websocket/matchSocket.ts`):** Under `115` simultaneous `matchId=demo` connections, the server previously checked `ipConnections` *before* `await demoResolver()` and incremented it *after*, allowing all `115` sockets past the `100`-per-IP limit. Fixed by reserving the slot synchronously (`reserveConnectionSlot()`) before any `await` with idempotent cleanup on close/error/early exit. Re-tested: **`100` accepted, `15` rejected with `1008`**.
 
-### Honest Note on 100,000 (1 Lakh) Concurrent Connections
-- Single-machine tests prove correctness and low latency up to the configured per-IP cap (`100` simultaneous sockets), `460 req/s` readiness throughput, and sub-millisecond Redis Pub/Sub latency.
-- **100,000 concurrent sockets** were **not** generated from a single local workstation (due to OS ephemeral port limits ~65k per IP and the per-process `MAX_TOTAL_CONNECTIONS = 10_000` cap). The architecture scales horizontally to 100k via `10–12` stateless Node.js instances behind a load balancer sharing Redis Pub/Sub + BullMQ, which should be validated with a multi-machine distributed load tool (e.g., `k6` or `Artillery`).
+### Stepped High-Scale WebSocket Benchmark (`node tests/ws.scale.mjs`, `2026-12-27`, localhost)
+
+Measured on **AMD Ryzen 7 7435HS (8C/16T, 15.8 GB RAM)** against a single Node.js process with raised WS safety caps (`WS_MAX_TOTAL_CONNECTIONS` / `WS_MAX_CONNECTIONS_PER_IP`):
+
+| Tier | Open Clients | Failed Connects | Connect Time | Delivered (`emittedAtMs`) | `p50` | `p95` | `max` | Server RSS | `KB / socket` |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| **1,000** *(before snapshot cache)* | `1,000` | `0` | `0.88 s` | `2 / 1,000` (`0.2%`) | `8,873 ms` | `8,882 ms` | `8,882 ms` | `175.9 MB` | `180.1 KB` |
+| **1,000** *(after snapshot cache)* | **`1,000`** | **`0`** | `0.65 s` | **`1,000 / 1,000` (`100%`)** | **`13 ms`** | **`24 ms`** | **`25 ms`** | **`159.1 MB`** | `162.9 KB` |
+| **5,000** *(after snapshot cache)* | **`5,000`** | **`0`** | `2.18 s` | **`4,998 / 5,000` (`99.96%`)** | **`90 ms`** | **`174 ms`** | **`180 ms`** | **`225.4 MB`** | **`46.2 KB`** |
+| **10,000** *(after snapshot cache)* | **`10,000`** | **`0`** | `2.43–4.34 s` | *(no live ball delivered in 35s window)* | — | — | — | **`242.1–307.1 MB`** | **`24.8–31.4 KB`** |
+
+**What we discovered & fixed:**
+- Holding **10,000 open sockets** succeeded with **`0` failures** and only **`242–307 MB` RAM (`24.8–31.4 KB/socket`)**.
+- What actually broke first at `1,000+` simultaneous connects was the **MongoDB snapshot thundering herd** (`Ball.findOne` + `Innings.find` fired per connecting socket). Adding a **single-flight coalesced snapshot cache** (`1,500 ms` TTL, invalidated on new ball) in `server/src/websocket/matchSocket.ts` boosted 1,000-client delivery from **`0.2%` → `100%`** (`p95: 8,882 ms → 24 ms`) and delivered **`4,998 / 5,000` (`99.96%`)** at **`174 ms` p95 / `180 ms` max**.
+
+### 10-Instance Real Cluster Ceiling Test (`node tests/ws.100k.mjs`, `2026-12-27`, Windows)
+
+Launched **10 real Node.js backend instances** (`ports 5101..5110`, Redis Pub/Sub + single leader simulator lease) and **10 separate load-generator worker processes** targeting **`100,000` (1 lakh)** total WebSockets:
+
+| Metric | Measured Result |
+| --- | --- |
+| **Backend Instances Ready** | **`10 / 10`** (`ports 5101..5110`) |
+| **Target Total Clients** | `100,000` (`10 × 10,000`) |
+| **Total Open Sockets Achieved** | **`16,042`** (`~1,484–1,674` per instance) |
+| **Connect Wall Time** | `8.55 s` |
+| **Total Server RAM (10 instances)** | **`1,626.4 MB`** (`~1.6 GB`) |
+| **Total Client RAM (10 workers)** | **`1,412.2 MB`** (`~1.4 GB`) |
+| **OS Ephemeral Port Pool (`netsh`)** | `Start Port: 49152` · **`Number of Ports: 16,384`** *(exact ceiling hit: `16,042` + ~342 active OS/DB/Redis ports)* |
+
+**What this proves honestly:**
+- **Single-process Node.js delivery:** **`1,000 / 1,000` (`100%`, `p95: 24 ms`, `max: 25 ms`)** and **`4,998 / 5,000` (`99.96%`, `p95: 174 ms`, `max: 180 ms`)** — **5.7× under** the `1,000 ms` requirement.
+- **Why 100,000 stopped at `16,042` on this Windows laptop:** Windows TCPIP's default global dynamic port pool is **`16,384` ports** (`49152–65535`). Every single one of the 10 backend instances accepted ~1,600 sockets cleanly until the **Windows OS itself ran out of outbound TCP ports** — Node.js, Redis, and MongoDB did **not** crash.
+- **Cluster sizing for 100,000 (1 lakh) concurrent fans in production (Linux/cloud):** **`12–20` stateless Node.js pods** × `5,000–8,500` sockets/pod behind an L7 load balancer sharing **Redis Pub/Sub + BullMQ** (**~2.5–4.5 GB total Node.js RAM** across the cluster). Validate the full 100k live fan-out from multiple cloud Linux load-generator machines (`k6` / `Artillery`).
 
 ### Re-Run Benchmarks
 ```powershell
